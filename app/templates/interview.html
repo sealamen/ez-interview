@@ -774,7 +774,221 @@
   }
 
   // 초기 상태 설정
-  updateUIState();
+  async function initializePage() {
+    // URL에서 session_id 확인
+    const urlParams = new URLSearchParams(window.location.search);
+    const sessionId = urlParams.get('session_id');
+    
+    if (sessionId) {
+      console.log(`🔍 session_id 감지: ${sessionId}`);
+      await loadSessionData(sessionId);
+    } else {
+      console.log('📝 새로운 면접 - 문서 업로드 모드');
+      updateUIState();
+    }
+  }
+  
+  // 세션 데이터 로드 (관리자 대시보드에서 생성된 세션)
+  async function loadSessionData(sessionId) {
+    try {
+      const response = await fetch(`/api/interview-sessions/${sessionId}`);
+      const result = await response.json();
+      
+      if (!result.success) {
+        throw new Error(result.error || '세션 로드 실패');
+      }
+      
+      const session = result.session;
+      console.log('✅ 세션 데이터 로드:', session);
+      
+      // 좌측 패널: 문서 내용 표시 (읽기 전용)
+      displayDocuments(session);
+      
+      // 우측 패널: 질문 편집 UI 로드
+      await displayQuestionsPanel(session);
+      
+      // 버튼 숨기기 (이미 생성 완료)
+      document.querySelector('.action-buttons').style.display = 'none';
+      
+    } catch (error) {
+      console.error('❌ 세션 로드 실패:', error);
+      alert(`세션 로드 실패: ${error.message}`);
+    }
+  }
+  
+  // 문서 내용 표시 (읽기 전용)
+  function displayDocuments(session) {
+    const resumeData = session.structured_resume;
+    const jdData = session.jd_structured_data;
+    const candidateFilePath = session.candidate_file_path;
+    const jdFilePath = session.jd_file_path;
+    
+    // 이름 표시
+    if (resumeData && resumeData.basic_info) {
+      candidateNameInput.value = resumeData.basic_info.name || session.anonymous_id;
+      candidateNameInput.disabled = true;
+    }
+    
+    // 이력서 표시 (PDF 또는 텍스트)
+    let resumeHTML = '';
+    if (candidateFilePath) {
+      resumeHTML = `<iframe src="/uploads/${candidateFilePath}" 
+                     width="100%" 
+                     height="500px" 
+                     style="border: 1px solid #ddd; border-radius: 4px;">
+                   </iframe>`;
+    } else {
+      resumeHTML = `<div class="document-text-display">${formatResumeDisplay(resumeData)}</div>`;
+    }
+    
+    // JD 표시 (PDF 또는 텍스트)
+    let jdHTML = '';
+    if (jdFilePath) {
+      jdHTML = `<iframe src="/uploads/${jdFilePath}" 
+                 width="100%" 
+                 height="500px" 
+                 style="border: 1px solid #ddd; border-radius: 4px;">
+               </iframe>`;
+    } else {
+      jdHTML = `<div class="document-text-display">${formatJDDisplay(jdData)}</div>`;
+    }
+    
+    // 업로드 블록을 문서 표시 블록으로 변경
+    const uploadBlock = document.querySelector('.upload-block');
+    uploadBlock.innerHTML = `
+      <h3>📄 이력서</h3>
+      ${resumeHTML}
+      <h3 style="margin-top: 20px;">💼 JD</h3>
+      ${jdHTML}
+    `;
+    
+    // 미리보기 섹션 숨기기
+    document.querySelector('.document-preview-section').style.display = 'none';
+    
+    // 포트폴리오 카드 숨기기
+    document.querySelector('.portfolio-card').style.display = 'none';
+  }
+  
+  // 이력서 포맷팅
+  function formatResumeDisplay(data) {
+    if (!data) return '<p>이력서 데이터 없음</p>';
+    
+    let html = '';
+    
+    // 기본 정보
+    if (data.basic_info) {
+      html += '<div style="margin-bottom: 15px;">';
+      html += `<strong>이름:</strong> ${data.basic_info.name || 'N/A'}<br>`;
+      if (data.basic_info.email) html += `<strong>이메일:</strong> ${data.basic_info.email}<br>`;
+      if (data.basic_info.phone) html += `<strong>전화:</strong> ${data.basic_info.phone}<br>`;
+      html += '</div>';
+    }
+    
+    // 경력
+    if (data.experience && data.experience.length > 0) {
+      html += '<div style="margin-bottom: 15px;"><strong>경력:</strong><ul style="margin: 5px 0;">';
+      data.experience.slice(0, 3).forEach(exp => {
+        html += `<li>${exp.company || ''} - ${exp.title || ''} (${exp.duration || ''})</li>`;
+      });
+      html += '</ul></div>';
+    }
+    
+    // 기술
+    if (data.skills) {
+      html += '<div><strong>기술:</strong><br>';
+      if (data.skills.technical) html += `기술: ${data.skills.technical.slice(0, 10).join(', ')}<br>`;
+      if (data.skills.languages) html += `언어: ${data.skills.languages.join(', ')}`;
+      html += '</div>';
+    }
+    
+    return html;
+  }
+  
+  // JD 포맷팅
+  function formatJDDisplay(data) {
+    if (!data) return '<p>JD 데이터 없음</p>';
+    
+    let html = '';
+    
+    if (data.position) html += `<strong>포지션:</strong> ${data.position}<br>`;
+    if (data.company) html += `<strong>회사:</strong> ${data.company}<br>`;
+    
+    if (data.requirements) {
+      html += '<div style="margin-top: 10px;"><strong>요구사항:</strong><ul style="margin: 5px 0;">';
+      if (data.requirements.required_skills) {
+        html += `<li>필수 기술: ${data.requirements.required_skills.slice(0, 10).join(', ')}</li>`;
+      }
+      if (data.requirements.preferred_skills) {
+        html += `<li>우대 사항: ${data.requirements.preferred_skills.slice(0, 5).join(', ')}</li>`;
+      }
+      html += '</ul></div>';
+    }
+    
+    return html;
+  }
+  
+  // 질문 패널 표시
+  async function displayQuestionsPanel(session) {
+    try {
+      // question.html 패널 로드
+      const res = await fetch("/panel/question");
+      if (!res.ok) throw new Error(`패널 로드 실패: ${res.status}`);
+      
+      const html = await res.text();
+      rightPanel.innerHTML = html;
+      
+      // 스크립트 실행
+      const scripts = rightPanel.querySelectorAll("script");
+      scripts.forEach((old) => {
+        const s = document.createElement("script");
+        if (old.src) {
+          s.src = old.src;
+        } else {
+          s.textContent = old.textContent;
+        }
+        document.body.appendChild(s);
+        old.remove();
+      });
+      
+      // 질문 데이터가 로드된 후 질문 표시
+      setTimeout(() => {
+        if (window.loadExistingQuestions && session.questions) {
+          window.loadExistingQuestions(session.questions);
+        }
+      }, 500);
+      
+    } catch (error) {
+      console.error('❌ 질문 패널 로드 실패:', error);
+      alert(`질문 패널 로드 실패: ${error.message}`);
+    }
+  }
+
+  initializePage();
 </script>
+<style>
+  .document-display {
+    background: #f9f9f9;
+    padding: 15px;
+    border-radius: 8px;
+    border: 1px solid #e0e0e0;
+    font-size: 13px;
+    line-height: 1.6;
+    max-height: 300px;
+    overflow-y: auto;
+  }
+  
+  .document-display strong {
+    color: #2c3e50;
+    font-weight: 600;
+  }
+  
+  .document-display ul {
+    padding-left: 20px;
+  }
+  
+  .document-display li {
+    margin: 5px 0;
+  }
+</style>
 </body>
 </html>

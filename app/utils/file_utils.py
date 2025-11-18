@@ -1,10 +1,82 @@
 import fitz                # PDF 추출(PyMuPDF)
 from docx import Document  # DOCX 추출(python-docx)
 import base64
+import os
+import shutil
+from datetime import datetime
 from openai import OpenAI
 from app.config.config import Config
 
 client = OpenAI(api_key=Config.OPENAI_API_KEY)
+
+
+def save_uploaded_file_to_storage(source_path: str, filename: str, subfolder: str = 'resumes') -> str:
+    """
+    업로드된 파일을 영구 저장소에 복사
+    
+    Args:
+        source_path: 원본 파일 경로 (임시 위치)
+        filename: 파일명
+        subfolder: 저장할 하위 폴더 (resumes, jds, portfolios)
+        
+    Returns:
+        str: 저장된 파일의 상대 경로
+    """
+    # 저장 디렉토리 생성
+    base_dir = os.path.join('uploads', subfolder)
+    os.makedirs(base_dir, exist_ok=True)
+    
+    # 날짜별 폴더 생성 (선택 사항)
+    date_folder = datetime.now().strftime('%Y%m%d')
+    save_dir = os.path.join(base_dir, date_folder)
+    os.makedirs(save_dir, exist_ok=True)
+    
+    # 파일 저장
+    dest_path = os.path.join(save_dir, filename)
+    
+    # 이미 존재하면 숫자 추가
+    if os.path.exists(dest_path):
+        name, ext = os.path.splitext(filename)
+        counter = 1
+        while os.path.exists(os.path.join(save_dir, f"{name}_{counter}{ext}")):
+            counter += 1
+        dest_path = os.path.join(save_dir, f"{name}_{counter}{ext}")
+    
+    # 파일 복사
+    shutil.copy2(source_path, dest_path)
+    
+    # 상대 경로 반환 (DB에 저장용)
+    return dest_path.replace('\\', '/')  # Windows 경로 처리
+
+
+def extract_text_from_file(file_path: str) -> str:
+    """
+    파일 경로로부터 텍스트 추출 (지원자 풀 기능용)
+    
+    Args:
+        file_path: 파일 절대 경로
+        
+    Returns:
+        str: 추출된 텍스트
+    """
+    if not os.path.exists(file_path):
+        raise FileNotFoundError(f"파일을 찾을 수 없습니다: {file_path}")
+    
+    filename = file_path.lower()
+    
+    with open(file_path, 'rb') as f:
+        file_bytes = f.read()
+    
+    if filename.endswith('.pdf'):
+        return extract_pdf_text(file_bytes)
+    elif filename.endswith('.txt'):
+        with open(file_path, 'r', encoding='utf-8') as f:
+            return f.read()
+    elif filename.endswith('.docx'):
+        return extract_docx_text(file_bytes)
+    else:
+        raise ValueError(f"지원하지 않는 파일 형식: {filename}")
+
 
 def extract_text(file_storage) -> str:
     """파일 확장자에 따라 자동 추출"""
