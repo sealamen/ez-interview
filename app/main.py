@@ -13,6 +13,8 @@ from app.routes.stream_routes import stream_bp
 from app.routes.report_routes import report_bp,reports_bp
 from app.routes.state_routes import state_bp
 from app.routes.stt_socket import register_stt_events
+from app.routes.candidate_routes import candidate_routes
+from app.routes.interview_management_routes import interview_management_routes
 
 import os
 
@@ -38,6 +40,8 @@ app.register_blueprint(stream_bp)
 app.register_blueprint(report_bp)
 app.register_blueprint(reports_bp, url_prefix="/reports")
 app.register_blueprint(state_bp)
+app.register_blueprint(candidate_routes)
+app.register_blueprint(interview_management_routes)
 
 socketio = SocketIO(app, cors_allowed_origins="*")
 
@@ -46,6 +50,10 @@ register_stt_events(socketio)
 @app.route("/")
 def load_interview_home():
     return render_template("interview.html")
+
+@app.route("/admin")
+def load_admin_dashboard():
+    return render_template("admin/dashboard.html")
 
 # 엔트리
 if __name__ == "__main__":

@@ -357,20 +357,42 @@
         <div id="upload-tab" class="tab-content active">
             <div class="card">
                 <div class="card-header">
-                    <div class="card-title">📁 이력서 일괄 업로드</div>
+                    <div class="card-title">📁 이력서 일괄 업로드 (파일명 기반)</div>
                 </div>
 
-                <div class="form-group">
-                    <label class="form-label">폴더 경로</label>
-                    <input type="text" id="folderPath" class="form-input" placeholder="예: C:/resumes/" value="C:/resumes/">
+                <p style="margin-bottom: 20px; color: #666; font-size: 14px;">
+                    📌 <strong>파일명 형식:</strong> {이름}_이력서.pdf, {이름}_포트폴리오.pdf<br>
+                    예시: 홍길동_이력서.pdf, 홍길동_포트폴리오.pdf (포트폴리오는 선택사항)
+                </p>
+
+                <!-- 파일 선택 버튼 -->
+                <div style="display: flex; gap: 10px; margin-bottom: 20px;">
+                    <button class="btn btn-primary" onclick="document.getElementById('fileInput').click()">
+                        📁 파일 선택
+                    </button>
+                    <button class="btn btn-primary" onclick="document.getElementById('folderInput').click()">
+                        📂 폴더 선택
+                    </button>
+                    <input type="file" id="fileInput" multiple style="display: none;" accept=".pdf,.docx,.hwp,.txt">
+                    <input type="file" id="folderInput" webkitdirectory directory multiple style="display: none;">
                 </div>
 
-                <div class="form-group">
-                    <label class="form-label">파일 확장자 (쉼표 구분)</label>
-                    <input type="text" id="fileExtensions" class="form-input" placeholder=".pdf,.docx,.txt" value=".pdf,.docx,.txt">
+                <!-- Drag & Drop 영역 -->
+                <div id="dropZone" style="border: 2px dashed #ccc; border-radius: 12px; padding: 40px; text-align: center; margin-bottom: 20px; background: #f9f9f9; cursor: pointer;">
+                    <p style="font-size: 16px; color: #666; margin-bottom: 10px;">📂 파일을 여기에 드래그 & 드롭하세요</p>
+                    <p style="font-size: 14px; color: #999;">파일을 선택하거나 드래그하면 미리보기가 표시됩니다</p>
                 </div>
 
-                <button class="btn btn-primary" onclick="uploadResumesFromFolder()">📤 일괄 임베딩 시작</button>
+                <!-- 파일 미리보기 영역 -->
+                <div id="filePreview" style="display: none; margin-bottom: 20px;">
+                    <h4 style="margin-bottom: 10px;">📋 선택된 파일</h4>
+                    <div id="fileList" style="max-height: 300px; overflow-y: auto; border: 1px solid #eee; border-radius: 8px; padding: 15px; background: #fafafa;">
+                    </div>
+                    <div style="margin-top: 15px; display: flex; gap: 10px;">
+                        <button class="btn btn-primary" onclick="confirmAndUpload()">✅ 확인 및 업로드 시작</button>
+                        <button class="btn btn-secondary" onclick="clearFileSelection()">❌ 취소</button>
+                    </div>
+                </div>
 
                 <div id="uploadProgress" style="display: none; margin-top: 20px;">
                     <p><strong>진행 상황:</strong> <span id="progressText">0/0</span></p>
@@ -545,44 +567,135 @@
             if (tabName === 'reports') loadReports();
         }
 
-        // 1. 이력서 일괄 업로드
-        async function uploadResumesFromFolder() {
-            const folderPath = document.getElementById('folderPath').value;
-            const extensions = document.getElementById('fileExtensions').value.split(',').map(s => s.trim());
+        // Drag & Drop 이벤트 처리
+        const dropZone = document.getElementById('dropZone');
+        const fileInput = document.getElementById('fileInput');
+        const folderInput = document.getElementById('folderInput');
+        let selectedFiles = [];
 
-            if (!folderPath) {
-                alert('폴더 경로를 입력하세요.');
+        dropZone.addEventListener('dragover', (e) => {
+            e.preventDefault();
+            dropZone.style.borderColor = '#667eea';
+            dropZone.style.background = '#f0f4ff';
+        });
+
+        dropZone.addEventListener('dragleave', (e) => {
+            e.preventDefault();
+            dropZone.style.borderColor = '#ccc';
+            dropZone.style.background = '#f9f9f9';
+        });
+
+        dropZone.addEventListener('drop', async (e) => {
+            e.preventDefault();
+            dropZone.style.borderColor = '#ccc';
+            dropZone.style.background = '#f9f9f9';
+            
+            const files = Array.from(e.dataTransfer.files);
+            showFilePreview(files);
+        });
+
+        fileInput.addEventListener('change', (e) => {
+            const files = Array.from(e.target.files);
+            showFilePreview(files);
+        });
+
+        folderInput.addEventListener('change', (e) => {
+            const files = Array.from(e.target.files);
+            showFilePreview(files);
+        });
+
+        function showFilePreview(files) {
+            if (files.length === 0) {
+                alert('파일을 선택하세요.');
                 return;
             }
 
+            selectedFiles = files;
+
+            // 파일 목록 HTML 생성
+            let html = `<p><strong>총 ${files.length}개 파일</strong></p>`;
+            html += '<table style="width: 100%; border-collapse: collapse;">';
+            html += '<thead><tr><th style="text-align: left; padding: 8px; border-bottom: 2px solid #ddd;">파일명</th><th style="text-align: left; padding: 8px; border-bottom: 2px solid #ddd;">크기</th></tr></thead>';
+            html += '<tbody>';
+            
+            files.forEach(file => {
+                const size = (file.size / 1024).toFixed(2) + ' KB';
+                const icon = file.name.includes('이력서') ? '📄' : file.name.includes('포트폴리오') ? '📎' : '📋';
+                html += `<tr><td style="padding: 8px; border-bottom: 1px solid #eee;">${icon} ${file.name}</td><td style="padding: 8px; border-bottom: 1px solid #eee;">${size}</td></tr>`;
+            });
+            
+            html += '</tbody></table>';
+
+            document.getElementById('fileList').innerHTML = html;
+            document.getElementById('filePreview').style.display = 'block';
+            document.getElementById('uploadProgress').style.display = 'none';
+        }
+
+        function clearFileSelection() {
+            selectedFiles = [];
+            document.getElementById('filePreview').style.display = 'none';
+            document.getElementById('fileInput').value = '';
+            document.getElementById('folderInput').value = '';
+        }
+
+        async function confirmAndUpload() {
+            if (selectedFiles.length === 0) {
+                alert('선택된 파일이 없습니다.');
+                return;
+            }
+
+            // 미리보기 숨기고 진행 상황 표시
+            document.getElementById('filePreview').style.display = 'none';
             const progressDiv = document.getElementById('uploadProgress');
             progressDiv.style.display = 'block';
+            document.getElementById('progressText').textContent = '업로드 중...';
+            document.getElementById('progressFill').style.width = '50%';
+
+            const formData = new FormData();
+            selectedFiles.forEach(file => formData.append('files', file));
 
             try {
-                const response = await fetch('/api/candidates/upload-folder', {
+                const response = await fetch('/api/interview/upload-resumes', {
                     method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ folder_path: folderPath, file_extensions: extensions })
+                    body: formData
                 });
 
                 const result = await response.json();
 
                 if (result.success) {
-                    document.getElementById('progressText').textContent = `${result.success_count}/${result.total_files}`;
-                    document.getElementById('progressFill').style.width = `${(result.success_count / result.total_files) * 100}%`;
+                    document.getElementById('progressText').textContent = 
+                        `${result.total_candidates}명 완료 (포트폴리오 포함: ${result.with_portfolio}명)`;
+                    document.getElementById('progressFill').style.width = '100%';
 
-                    let html = `<p><strong>✅ 성공:</strong> ${result.success_count}건</p>`;
-                    if (result.failed_count > 0) {
-                        html += `<p><strong>❌ 실패:</strong> ${result.failed_count}건</p>`;
-                        html += '<ul>';
-                        result.errors.forEach(err => {
-                            html += `<li>${err.filename}: ${err.error}</li>`;
+                    let html = `
+                        <h4>✅ 업로드 완료</h4>
+                        <p><strong>총 지원자:</strong> ${result.total_candidates}명</p>
+                        <p><strong>포트폴리오 포함:</strong> ${result.with_portfolio}명</p>
+                        <p><strong>이력서만:</strong> ${result.without_portfolio}명</p>
+                    `;
+
+                    if (result.invalid_count > 0) {
+                        html += `<p><strong>❌ 제외된 파일:</strong> ${result.invalid_count}개</p>`;
+                        html += '<ul style="max-height: 200px; overflow-y: auto;">';
+                        result.invalid_files.forEach(item => {
+                            html += `<li>${item.filename}: ${item.reason}</li>`;
                         });
                         html += '</ul>';
                     }
 
+                    html += '<h4 style="margin-top: 20px;">📋 업로드된 지원자</h4>';
+                    html += '<ul>';
+                    result.candidates.forEach(c => {
+                        const portfolio = c.files.portfolio ? '📎 포트폴리오 포함' : '';
+                        html += `<li><strong>${c.name}</strong> (${c.chunks_count}개 청크) ${portfolio}</li>`;
+                    });
+                    html += '</ul>';
+
                     document.getElementById('uploadResults').innerHTML = html;
-                    alert(`임베딩 완료! 성공: ${result.success_count}건`);
+                    alert(`✅ ${result.total_candidates}명 업로드 완료!`);
+                    
+                    // 파일 선택 초기화
+                    clearFileSelection();
                 } else {
                     alert(`실패: ${result.error}`);
                 }
@@ -590,6 +703,8 @@
                 alert(`오류: ${error.message}`);
             }
         }
+
+        // 1. 이력서 일괄 업로드 (폴더 경로) - 삭제됨
 
         // 2. 지원자 목록 로드
         async function loadCandidates() {

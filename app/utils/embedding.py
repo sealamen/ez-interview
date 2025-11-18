@@ -47,3 +47,7 @@ def get_embeddings_batch(texts: list, model="text-embedding-3-small") -> list:
     
     # 순서대로 임베딩 반환
     return [data.embedding for data in response.data]
+
+
+# Alias for compatibility
+get_embeddings = get_embeddings_batch

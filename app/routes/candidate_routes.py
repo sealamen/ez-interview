@@ -10,12 +10,16 @@ import os
 import uuid
 import json
 from datetime import datetime
+from typing import Dict
 from app.db.db_connection import get_connection
 from app.utils.file_utils import extract_text_from_file, save_uploaded_file_to_storage
 from app.utils.document_structurer import structure_resume, structure_jd
 from app.utils.semantic_chunker import chunk_structured_resume, chunks_to_text_with_metadata
 from app.utils.rag_indexer import insert_resume_jd_embeddings
 from app.agents.screening_agent import ScreeningAgent
+from app.utils.file_grouping import group_files_by_candidate, get_candidate_summary, group_files_by_candidate_objects
+from app.utils.embedding import get_embeddings
+from app.utils.text_splitter import split_text
 
 candidate_routes = Blueprint('candidate_routes', __name__)
 
@@ -185,7 +189,7 @@ def process_single_resume(file_path: str, filename: str) -> dict:
     candidate_id = str(uuid.uuid4())
     
     cur.execute("""
-        INSERT INTO rag.candidates 
+        INSERT INTO interview.candidates 
         (candidate_id, anonymous_id, original_filename, file_path, structured_data, status)
         VALUES (%s, %s, %s, %s, %s, %s)
         RETURNING candidate_id, uploaded_at
@@ -300,14 +304,13 @@ def get_all_candidates():
             params.append(status)
         
         # 총 개수
-        cur.execute(f"SELECT COUNT(*) FROM rag.candidates {where_clause}", params)
+        cur.execute(f"SELECT COUNT(*) FROM interview.candidates {where_clause}", params)
         total = cur.fetchone()[0]
         
         # 지원자 조회
         query = f"""
-            SELECT candidate_id, anonymous_id, original_filename, status, uploaded_at, 
-                   structured_data
-            FROM rag.candidates
+            SELECT session_id, name, status, uploaded_at, created_at, report_path
+            FROM interview.candidates
             {where_clause}
             ORDER BY uploaded_at DESC
             LIMIT %s OFFSET %s
@@ -320,12 +323,12 @@ def get_all_candidates():
         candidates = []
         for row in rows:
             candidates.append({
-                'candidate_id': str(row[0]),
-                'anonymous_id': row[1],
-                'original_filename': row[2],
-                'status': row[3],
-                'uploaded_at': row[4].isoformat(),
-                'structured_data': row[5]  # JSONB
+                'session_id': str(row[0]),
+                'name': row[1],
+                'status': row[2],
+                'uploaded_at': row[3].isoformat() if row[3] else None,
+                'created_at': row[4].isoformat() if row[4] else None,
+                'report_path': row[5]
             })
         
         cur.close()
@@ -356,7 +359,7 @@ def get_candidate_detail(candidate_id):
         cur.execute("""
             SELECT candidate_id, anonymous_id, original_filename, file_path, status, 
                    uploaded_at, structured_data
-            FROM rag.candidates
+            FROM interview.candidates
             WHERE candidate_id = %s
         """, (candidate_id,))
         
@@ -508,7 +511,7 @@ def get_screening_results():
                 sr.screened_at,
                 c.anonymous_id, c.original_filename, c.status AS candidate_status
             FROM rag.screening_results sr
-            JOIN rag.candidates c ON sr.candidate_id = c.candidate_id
+            JOIN interview.candidates c ON sr.candidate_id = c.candidate_id
             {where_clause}
             ORDER BY sr.total_score DESC
         """
@@ -670,3 +673,327 @@ def serve_uploaded_file(filename):
     except Exception as e:
         print(f"❌ [파일 서빙] 실패: {filename}, 에러: {e}")
         return jsonify({"success": False, "error": "파일을 찾을 수 없습니다"}), 404
+
+
+# ============================================================
+# 새로운 이력서 풀 업로드 API (interview 스키마 사용)
+# ============================================================
+
+@candidate_routes.route('/api/interview/upload-resumes', methods=['POST'])
+def upload_resumes_for_interview():
+    """
+    파일명 기반 이력서 일괄 업로드 (interview 스키마)
+    
+    Form Data:
+    - files: 여러 파일 (multipart/form-data)
+    OR
+    JSON Body:
+    - folder_path: 폴더 경로
+    
+    파일명 형식: {이름}_이력서.pdf, {이름}_포트폴리오.pdf
+    
+    Response:
+    {
+        "success": true,
+        "total_candidates": 10,
+        "with_portfolio": 7,
+        "without_portfolio": 3,
+        "invalid_count": 2,
+        "candidates": [
+            {
+                "session_id": "...",
+                "name": "홍길동",
+                "files": {
+                    "resume": {"file_id": 1, "filename": "홍길동_이력서.pdf"},
+                    "portfolio": {"file_id": 2, "filename": "홍길동_포트폴리오.pdf"}
+                },
+                "chunks_count": 25
+            }
+        ],
+        "invalid_files": [
+            {"filename": "잘못된파일.pdf", "reason": "파일명 양식 불일치"}
+        ]
+    }
+    """
+    try:
+        uploaded_files = []  # {"filename": "김성수_이력서.pdf", "file_obj": file}
+        
+        # 방법 1: Drag & Drop (multipart/form-data)
+        if request.files:
+            files = request.files.getlist('files')
+            
+            for file in files:
+                if file.filename:
+                    uploaded_files.append({
+                        "filename": file.filename,
+                        "file_obj": file
+                    })
+        
+        # 방법 2: 폴더 경로 지정 (JSON) - 로컬 파일 시스템에서 읽기
+        elif request.json:
+            data = request.get_json()
+            folder_path = data.get('folder_path')
+            extensions = data.get('file_extensions', ['.pdf', '.docx', '.hwp', '.txt'])
+            
+            if not folder_path or not os.path.exists(folder_path):
+                return jsonify({"success": False, "error": "폴더 경로가 유효하지 않습니다."}), 400
+            
+            for filename in os.listdir(folder_path):
+                if any(filename.lower().endswith(ext) for ext in extensions):
+                    full_path = os.path.join(folder_path, filename)
+                    uploaded_files.append({
+                        "filename": filename,
+                        "file_path": full_path  # 로컬 파일은 경로 사용
+                    })
+        
+        else:
+            return jsonify({"success": False, "error": "files 또는 folder_path가 필요합니다."}), 400
+        
+        if not uploaded_files:
+            return jsonify({"success": False, "error": "업로드할 파일이 없습니다."}), 400
+        
+        print(f"\n📁 [이력서 일괄 업로드] 총 {len(uploaded_files)}개 파일")
+        
+        # Step 1: 파일 그룹화
+        valid_candidates, invalid_files = group_files_by_candidate_objects(uploaded_files)
+        summary = get_candidate_summary(valid_candidates, invalid_files)
+        
+        print(f"   ✅ 유효한 지원자: {summary['total_candidates']}명")
+        print(f"   📎 포트폴리오 포함: {summary['with_portfolio']}명")
+        print(f"   ❌ 제외된 파일: {summary['invalid_count']}개")
+        
+        # Step 2: 각 지원자 처리
+        results = []
+        
+        for name, files_dict in valid_candidates.items():
+            try:
+                candidate_data = process_candidate_for_interview(name, files_dict)
+                results.append(candidate_data)
+                print(f"   ✅ {name} 처리 완료 (session_id: {candidate_data['session_id']})")
+            except Exception as e:
+                print(f"   ❌ {name} 처리 실패: {e}")
+                invalid_files.append({
+                    "filename": f"{name} (전체)",
+                    "reason": str(e)
+                })
+        
+        return jsonify({
+            "success": True,
+            "total_candidates": len(results),
+            "with_portfolio": summary['with_portfolio'],
+            "without_portfolio": summary['without_portfolio'],
+            "invalid_count": len(invalid_files),
+            "candidates": results,
+            "invalid_files": invalid_files
+        }), 200
+        
+    except Exception as e:
+        print(f"❌ [이력서 일괄 업로드] 실패: {e}")
+        import traceback
+        traceback.print_exc()
+        return jsonify({"success": False, "error": str(e)}), 500
+
+
+def process_candidate_for_interview(name: str, files_dict: Dict) -> Dict:
+    """
+    단일 지원자 처리 (interview 스키마)
+    
+    Args:
+        name: 지원자 이름
+        files_dict: {
+            "resume": {"filename": "...", "file_obj": <FileStorage> or "file_path": "..."},
+            "portfolio": {...}
+        }
+    
+    Returns:
+        {
+            "session_id": "...",
+            "name": "홍길동",
+            "files": {...},
+            "chunks_count": 25
+        }
+    """
+    conn = get_connection()
+    cur = conn.cursor()
+    
+    try:
+        # 1️⃣ 세션 생성 (interview.candidates 테이블)
+        session_id = str(uuid.uuid4())
+        
+        cur.execute("""
+            INSERT INTO interview.candidates (session_id, name, status)
+            VALUES (%s, %s, %s)
+        """, (session_id, name, 'pending'))
+        
+        print(f"      1️⃣ 세션 생성: {session_id}")
+        
+        # 2️⃣ 파일 처리
+        file_results = {}
+        total_chunks = 0
+        
+        for file_type, file_info in files_dict.items():
+            if file_type == "_invalid":
+                continue
+            
+            print(f"      2️⃣ {file_type} 처리 중...")
+            
+            # 파일 저장 (file_obj 또는 file_path 지원)
+            original_filename = file_info["filename"]
+            saved_path = save_file_to_interview_storage(file_info, session_id, file_type)
+            
+            # interview.files 테이블 삽입
+            cur.execute("""
+                INSERT INTO interview.files (session_id, type, original_filename, file_path)
+                VALUES (%s, %s, %s, %s)
+                RETURNING id
+            """, (session_id, file_type, original_filename, saved_path))
+            
+            file_id = cur.fetchone()[0]
+            
+            # 텍스트 추출 + 임베딩
+            chunks_count = embed_file_for_interview(
+                cur, session_id, file_id, file_info, file_type
+            )
+            
+            total_chunks += chunks_count
+            
+            file_results[file_type] = {
+                "file_id": file_id,
+                "filename": original_filename,
+                "chunks": chunks_count
+            }
+            
+            print(f"         ✅ {file_type}: {chunks_count}개 청크")
+        
+        conn.commit()
+        
+        return {
+            "session_id": session_id,
+            "name": name,
+            "files": file_results,
+            "chunks_count": total_chunks
+        }
+        
+    except Exception as e:
+        conn.rollback()
+        raise e
+    
+    finally:
+        cur.close()
+        conn.close()
+
+
+def save_file_to_interview_storage(file_info: Dict, session_id: str, file_type: str) -> str:
+    """
+    파일을 app/uploads 폴더에 저장
+    
+    Args:
+        file_info: {"filename": "...", "file_obj": <FileStorage>} 또는 {"filename": "...", "file_path": "..."}
+        session_id: 세션 ID
+        file_type: "resume" | "portfolio"
+    
+    Returns:
+        저장된 파일의 상대 경로 (예: "resumes/홍길동_이력서.pdf")
+    """
+    # app/uploads/resumes/ 또는 app/uploads/portfolio/
+    folder_name = "resumes" if file_type == "resume" else "portfolio"
+    upload_dir = os.path.join("app", "uploads", folder_name)
+    os.makedirs(upload_dir, exist_ok=True)
+    
+    filename = file_info["filename"]
+    dest_path = os.path.join(upload_dir, filename)
+    
+    # file_obj가 있으면 직접 저장, file_path가 있으면 복사
+    if "file_obj" in file_info:
+        # Drag & Drop으로 업로드된 파일
+        file_info["file_obj"].save(dest_path)
+    elif "file_path" in file_info:
+        # 폴더에서 선택된 파일
+        import shutil
+        shutil.copy2(file_info["file_path"], dest_path)
+    else:
+        raise ValueError("file_info에 file_obj 또는 file_path가 필요합니다.")
+    
+    # 상대 경로 반환 (DB 저장용)
+    return os.path.join(folder_name, filename).replace("\\", "/")
+    dest_path = os.path.join(upload_dir, filename)
+    
+    # 파일 복사
+    import shutil
+    shutil.copy2(file_path, dest_path)
+    
+    # 상대 경로 반환 (DB 저장용)
+    return os.path.join(folder_name, filename).replace("\\", "/")
+
+
+def embed_file_for_interview(cur, session_id: str, file_id: int, 
+                             file_info: Dict, file_type: str) -> int:
+    """
+    파일 임베딩 및 rag.documents 테이블 저장
+    
+    Args:
+        cur: DB 커서
+        session_id: 세션 ID
+        file_id: 파일 ID (interview.files의 id)
+        file_info: {"filename": "...", "file_obj": <FileStorage>} 또는 {"filename": "...", "file_path": "..."}
+        file_type: "resume" | "portfolio"
+    
+    Returns:
+        생성된 청크 개수
+    """
+    # 파일 경로 얻기 (텍스트 추출용)
+    if "file_path" in file_info:
+        file_path = file_info["file_path"]
+    else:
+        # file_obj의 경우 이미 app/uploads에 저장되어 있음
+        folder_name = "resumes" if file_type == "resume" else "portfolio"
+        # filename에서 경로 부분 제거 (순수 파일명만 사용)
+        filename_only = os.path.basename(file_info["filename"])
+        file_path = os.path.join("app", "uploads", folder_name, filename_only)
+    
+    # 1. 텍스트 추출
+    text = extract_text_from_file(file_path)
+    
+    # 2. 청킹 (512 토큰 단위)
+    chunks = split_text(text, chunk_size=512)
+    
+    if not chunks:
+        print(f"         ⚠️  청크 생성 실패 (텍스트가 비어있음)")
+        return 0
+    
+    # 3. 임베딩 생성 (배치 처리)
+    embeddings = get_embeddings(chunks)
+    
+    # 4. doc_id 생성 (UUID)
+    doc_id = str(uuid.uuid4())
+    
+    # 5. 파일명 추출
+    filename = file_info["filename"]
+    
+    # 6. doc_type 설정
+    doc_type = file_type  # "resume" or "portfolio"
+    
+    # 7. DB 저장 (rag.documents 테이블 구조에 맞춤)
+    for idx, (chunk, embedding) in enumerate(zip(chunks, embeddings)):
+        metadata = {
+            "file_type": file_type,
+            "chunk_size": len(chunk)
+        }
+        
+        cur.execute("""
+            INSERT INTO rag.documents 
+            (session_id, doc_id, doc_type, file_name, chunk_index, content, embedding, metadata)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+        """, (
+            session_id,      # session_id
+            doc_id,          # doc_id (UUID)
+            doc_type,        # doc_type ("resume" or "portfolio")
+            filename,        # file_name (파일명)
+            idx,             # chunk_index
+            chunk,           # content (청크 텍스트)
+            embedding,       # embedding (벡터)
+            json.dumps(metadata)  # metadata (JSONB)
+        ))
+    
+    return len(chunks)
+
