@@ -20,6 +20,7 @@ from app.agents.screening_agent import ScreeningAgent
 from app.utils.file_grouping import group_files_by_candidate, get_candidate_summary, group_files_by_candidate_objects
 from app.utils.embedding import get_embeddings
 from app.utils.text_splitter import split_text
+import shutil
 
 candidate_routes = Blueprint('candidate_routes', __name__)
 
@@ -403,20 +404,203 @@ def get_candidate_detail(candidate_id):
 
 
 # ============================================
-# 3. 서류 전형 API
+# 3. JD 업로드 및 관리 API
+# ============================================
+
+@candidate_routes.route('/api/jds/upload', methods=['POST'])
+def upload_jd():
+    """
+    JD 파일 업로드 및 구조화
+    
+    Form Data:
+    - file: JD 파일 (PDF, DOCX, TXT 등)
+    - title: 포지션명 (선택)
+    - company: 회사명 (선택)
+    
+    Response:
+    {
+        "success": true,
+        "jd_id": "...",
+        "title": "백엔드 개발자",
+        "company": "테크 컴퍼니",
+        "keywords": ["Python", "Django", "PostgreSQL", ...],
+        "structured_data": {...}
+    }
+    """
+    try:
+        if 'file' not in request.files:
+            return jsonify({"success": False, "error": "파일이 없습니다."}), 400
+        
+        file = request.files['file']
+        if file.filename == '':
+            return jsonify({"success": False, "error": "파일명이 없습니다."}), 400
+        
+        title = request.form.get('title', '')
+        company = request.form.get('company', '')
+        
+        print(f"\n📄 [JD 업로드] 파일: {file.filename}")
+        
+        # 1️⃣ 임시 저장
+        temp_dir = "temp_uploads"
+        os.makedirs(temp_dir, exist_ok=True)
+        temp_path = os.path.join(temp_dir, file.filename)
+        file.save(temp_path)
+        
+        # 2️⃣ 텍스트 추출
+        print(f"   1️⃣ 텍스트 추출 중...")
+        jd_text = extract_text_from_file(temp_path)
+        print(f"      ✅ {len(jd_text)}자 추출")
+        
+        # 3️⃣ JD 구조화 (LLM)
+        print(f"   2️⃣ JD 구조화 중 (LLM)...")
+        structured_jd_obj = structure_jd(jd_text)
+        structured_jd = structured_jd_obj.model_dump() if hasattr(structured_jd_obj, 'model_dump') else structured_jd_obj.dict()
+        print(f"      ✅ 구조화 완료")
+        
+        # 구조화된 데이터에서 title, company 추출 (없으면 사용자 입력값 사용)
+        if not title:
+            title = structured_jd.get('position', '포지션명 없음')
+        if not company:
+            company = structured_jd.get('company', '회사명 없음')
+        
+        # 4️⃣ 키워드 추출 (LLM)
+        print(f"   3️⃣ 키워드 추출 중 (LLM)...")
+        keywords = extract_jd_keywords(structured_jd)
+        print(f"      ✅ {len(keywords)}개 키워드 추출: {keywords[:5]}...")
+        
+        # 5️⃣ 파일 저장
+        jd_id = str(uuid.uuid4())
+        _, ext = os.path.splitext(file.filename)
+        new_filename = f"{jd_id}_jd{ext}"
+        
+        jd_folder = os.path.join("app", "uploads", "jds")
+        os.makedirs(jd_folder, exist_ok=True)
+        saved_path = os.path.join(jd_folder, new_filename)
+        
+        import shutil
+        shutil.move(temp_path, saved_path)
+        
+        file_path = os.path.join("jds", new_filename).replace("\\", "/")
+        
+        # 6️⃣ DB 저장
+        conn = get_connection()
+        cur = conn.cursor()
+        
+        # structured_data에 keywords도 포함
+        structured_jd['keywords'] = keywords
+        
+        cur.execute("""
+            INSERT INTO interview.job_descriptions 
+            (jd_id, title, company, file_path, structured_data, is_active)
+            VALUES (%s, %s, %s, %s, %s, %s)
+        """, (
+            jd_id,
+            title,
+            company,
+            file_path,
+            json.dumps(structured_jd, ensure_ascii=False),
+            True
+        ))
+        
+        conn.commit()
+        cur.close()
+        conn.close()
+        
+        print(f"   ✅ JD 저장 완료: {jd_id}")
+        
+        return jsonify({
+            "success": True,
+            "jd_id": jd_id,
+            "title": title,
+            "company": company,
+            "keywords": keywords,
+            "structured_data": structured_jd
+        }), 200
+        
+    except Exception as e:
+        print(f"❌ [JD 업로드] 실패: {e}")
+        import traceback
+        traceback.print_exc()
+        return jsonify({"success": False, "error": str(e)}), 500
+
+
+def extract_jd_keywords(structured_jd: dict) -> list:
+    """
+    구조화된 JD에서 키워드 추출 (LLM 사용)
+    
+    Args:
+        structured_jd: 구조화된 JD dict
+    
+    Returns:
+        키워드 리스트
+    """
+    from openai import OpenAI
+    from app.config.config import Config
+    
+    client = OpenAI(api_key=Config.OPENAI_API_KEY)
+    
+    prompt = f"""
+아래 JD 정보에서 서류 전형에 사용할 핵심 키워드를 추출해주세요.
+
+기술 스택: {structured_jd.get('tech_stack', [])}
+필수 스킬: {structured_jd.get('requirements', {}).get('required_skills', [])}
+우대 스킬: {structured_jd.get('requirements', {}).get('preferred_skills', [])}
+주요 업무: {structured_jd.get('responsibilities', [])}
+
+**키워드 추출 가이드:**
+1. 구체적인 기술명 (예: Python, Django, React)
+2. 프레임워크/라이브러리 (예: FastAPI, PostgreSQL)
+3. 핵심 역량 키워드 (예: REST API, 마이크로서비스)
+4. 중요 도메인 지식 (예: 결제 시스템, 추천 알고리즘)
+5. 최대 15개 이내
+
+출력 형식: JSON 배열로만 출력 (예: ["Python", "Django", "PostgreSQL"])
+"""
+    
+    try:
+        response = client.chat.completions.create(
+            model="gpt-4o-mini",
+            messages=[
+                {"role": "system", "content": "You are an expert HR assistant. Extract only the most important keywords from the job description for candidate screening."},
+                {"role": "user", "content": prompt}
+            ],
+            temperature=0.3
+        )
+        
+        content = response.choices[0].message.content.strip()
+        
+        # JSON 파싱
+        if content.startswith('```'):
+            content = content.split('```')[1]
+            if content.startswith('json'):
+                content = content[4:]
+        
+        keywords = json.loads(content)
+        return keywords
+        
+    except Exception as e:
+        print(f"⚠️ 키워드 추출 실패, 기본 키워드 사용: {e}")
+        # 실패 시 기본 키워드 반환
+        keywords = []
+        keywords.extend(structured_jd.get('tech_stack', [])[:10])
+        keywords.extend(structured_jd.get('requirements', {}).get('required_skills', [])[:5])
+        return list(set(keywords))[:15]
+
+
+# ============================================
+# 4. 서류 전형 API (키워드 기반)
 # ============================================
 
 @candidate_routes.route('/api/screening/run', methods=['POST'])
 def run_screening():
     """
-    서류 전형 실행
+    키워드 기반 서류 전형 실행
     
     Request Body:
     {
         "jd_id": "...",
-        "top_n": 10,
-        "min_score": 50.0,
-        "auto_pass": false  // true면 자동으로 passed 상태로 저장
+        "keywords": ["Python", "Django", ...],  // 사용자 선택 키워드
+        "top_n": 5  // 상위 N명 (기본 5)
     }
     
     Response:
@@ -424,27 +608,39 @@ def run_screening():
         "success": true,
         "jd_id": "...",
         "total_candidates": 50,
-        "passed_count": 10,
-        "results": [...]
+        "passed_count": 5,
+        "results": [
+            {
+                "session_id": "...",
+                "name": "지원자_A",
+                "similarity_score": 0.85,
+                "matched_keywords": ["Python", "Django"],
+                "rank": 1
+            }
+        ]
     }
     """
     try:
         data = request.get_json()
         jd_id = data.get('jd_id')
-        top_n = data.get('top_n', 10)
-        min_score = data.get('min_score', 50.0)
-        auto_pass = data.get('auto_pass', False)
+        keywords = data.get('keywords', [])
+        top_n = data.get('top_n', 5)
         
         if not jd_id:
             return jsonify({"success": False, "error": "jd_id가 필요합니다."}), 400
+        
+        if not keywords:
+            return jsonify({"success": False, "error": "키워드를 선택해주세요."}), 400
+        
+        print(f"\n📋 [서류 전형] JD: {jd_id}, 키워드: {keywords}, Top {top_n}")
         
         # JD 조회
         conn = get_connection()
         cur = conn.cursor()
         
         cur.execute("""
-            SELECT jd_id, title, company, structured_data
-            FROM rag.job_descriptions
+            SELECT jd_id, title, company
+            FROM interview.job_descriptions
             WHERE jd_id = %s
         """, (jd_id,))
         
@@ -453,37 +649,242 @@ def run_screening():
         if not jd_row:
             return jsonify({"success": False, "error": "JD를 찾을 수 없습니다."}), 404
         
-        structured_jd = jd_row[3]
+        jd_title = jd_row[1]
+        company = jd_row[2]
+        
+        # 키워드 기반 유사도 검색
+        print(f"   1️⃣ 키워드 임베딩 생성 중...")
+        keyword_text = " ".join(keywords)
+        keyword_embedding = get_embeddings([keyword_text])[0]
+        
+        print(f"   2️⃣ 유사도 검색 중...")
+        # rag.documents에서 유사도 검색 (이력서만)
+        cur.execute("""
+            WITH candidate_scores AS (
+                SELECT 
+                    d.session_id,
+                    AVG(1 - (d.embedding <=> %s::vector)) AS avg_similarity
+                FROM rag.documents d
+                WHERE d.doc_type = 'resume'
+                GROUP BY d.session_id
+            )
+            SELECT 
+                cs.session_id,
+                c.name,
+                cs.avg_similarity,
+                c.status
+            FROM candidate_scores cs
+            JOIN interview.candidates c ON cs.session_id = c.session_id
+            ORDER BY cs.avg_similarity DESC
+            LIMIT %s
+        """, (keyword_embedding, top_n))
+        
+        rows = cur.fetchall()
+        
+        print(f"   ✅ Top {len(rows)}명 선발 완료")
+        
+        results = []
+        for idx, row in enumerate(rows, 1):
+            session_id = str(row[0])
+            name = row[1]
+            similarity = float(row[2])
+            
+            # 매칭된 키워드 찾기 (실제로는 content에서 검색)
+            cur.execute("""
+                SELECT DISTINCT content
+                FROM rag.documents
+                WHERE session_id = %s AND doc_type = 'resume'
+                LIMIT 5
+            """, (session_id,))
+            
+            contents = [r[0] for r in cur.fetchall()]
+            full_text = " ".join(contents).lower()
+            
+            matched_keywords = [kw for kw in keywords if kw.lower() in full_text]
+            
+            results.append({
+                "rank": idx,
+                "session_id": session_id,
+                "name": name,
+                "similarity_score": round(similarity * 100, 2),
+                "matched_keywords": matched_keywords,
+                "match_rate": round(len(matched_keywords) / len(keywords) * 100, 1) if keywords else 0
+            })
         
         cur.close()
         conn.close()
         
-        # 서류 전형 실행
-        agent = ScreeningAgent()
-        results = agent.screen_candidates(
-            jd_id=jd_id,
-            structured_jd=structured_jd,
-            top_n=top_n,
-            min_score=min_score
-        )
-        
-        # 결과 저장
-        status = 'passed' if auto_pass else 'pending'
-        screening_ids = agent.save_screening_results(jd_id, results, status)
-        
         return jsonify({
             "success": True,
             "jd_id": jd_id,
-            "jd_title": jd_row[1],
+            "jd_title": jd_title,
+            "company": company,
+            "keywords": keywords,
             "total_candidates": len(results),
             "passed_count": len(results),
-            "min_score": min_score,
-            "results": results,
-            "screening_ids": screening_ids
+            "results": results
         }), 200
         
     except Exception as e:
         print(f"❌ [서류 전형] 실패: {e}")
+        import traceback
+        traceback.print_exc()
+        return jsonify({"success": False, "error": str(e)}), 500
+
+
+@candidate_routes.route('/api/screening/pass', methods=['POST'])
+def pass_screening_candidates():
+    """
+    서류 전형 합격 처리
+    
+    Request Body:
+    {
+        "session_ids": ["uuid1", "uuid2", ...],
+        "jd_id": "...",
+        "action": "pass" | "reject"  // 합격 또는 불합격
+    }
+    
+    Response:
+    {
+        "success": true,
+        "updated_count": 5,
+        "status": "screening_passed"
+    }
+    """
+    try:
+        data = request.get_json()
+        session_ids = data.get('session_ids', [])
+        jd_id = data.get('jd_id')
+        action = data.get('action', 'pass')
+        
+        if not session_ids:
+            return jsonify({"success": False, "error": "session_ids가 필요합니다."}), 400
+        
+        # 상태 결정
+        new_status = 'screening_passed' if action == 'pass' else 'screening_rejected'
+        
+        print(f"\n✅ [서류전형 상태 업데이트] {len(session_ids)}명 → {new_status}")
+        
+        conn = get_connection()
+        cur = conn.cursor()
+        
+        # 상태 업데이트
+        placeholders = ','.join(['%s'] * len(session_ids))
+        query = f"""
+            UPDATE interview.candidates
+            SET status = %s, updated_at = NOW()
+            WHERE session_id IN ({placeholders})
+        """
+        
+        cur.execute(query, [new_status] + session_ids)
+        updated_count = cur.rowcount
+        
+        conn.commit()
+        cur.close()
+        conn.close()
+        
+        print(f"   ✅ {updated_count}명 상태 업데이트 완료")
+        
+        return jsonify({
+            "success": True,
+            "updated_count": updated_count,
+            "status": new_status,
+            "session_ids": session_ids
+        }), 200
+        
+    except Exception as e:
+        print(f"❌ [서류전형 상태 업데이트] 실패: {e}")
+        import traceback
+        traceback.print_exc()
+        return jsonify({"success": False, "error": str(e)}), 500
+
+
+@candidate_routes.route('/api/screening/create-interviews', methods=['POST'])
+def create_interviews_from_screening():
+    """
+    서류전형 합격자들의 면접 세션 일괄 생성
+    
+    Request Body:
+    {
+        "session_ids": ["uuid1", "uuid2", ...],
+        "jd_id": "...",
+        "jd_title": "백엔드 개발자",
+        "company": "테크 컴퍼니"
+    }
+    
+    Response:
+    {
+        "success": true,
+        "created_count": 5,
+        "interviews": [
+            {"session_id": "...", "name": "...", "status": "interview_ready"},
+            ...
+        ]
+    }
+    """
+    try:
+        data = request.get_json()
+        session_ids = data.get('session_ids', [])
+        jd_id = data.get('jd_id')
+        jd_title = data.get('jd_title', '')
+        company = data.get('company', '')
+        
+        if not session_ids:
+            return jsonify({"success": False, "error": "session_ids가 필요합니다."}), 400
+        
+        print(f"\n🎬 [면접 세션 일괄 생성] {len(session_ids)}명")
+        
+        conn = get_connection()
+        cur = conn.cursor()
+        
+        created_interviews = []
+        
+        for session_id in session_ids:
+            # 지원자 정보 조회
+            cur.execute("""
+                SELECT session_id, name, status
+                FROM interview.candidates
+                WHERE session_id = %s
+            """, (session_id,))
+            
+            row = cur.fetchone()
+            if not row:
+                print(f"   ⚠️ {session_id} 지원자를 찾을 수 없음")
+                continue
+            
+            candidate_name = row[1]
+            
+            # 상태를 interview_ready로 변경
+            cur.execute("""
+                UPDATE interview.candidates
+                SET status = 'interview_ready', updated_at = NOW()
+                WHERE session_id = %s
+            """, (session_id,))
+            
+            created_interviews.append({
+                "session_id": session_id,
+                "name": candidate_name,
+                "status": "interview_ready",
+                "jd_title": jd_title,
+                "company": company
+            })
+            
+            print(f"   ✅ {candidate_name} 면접 준비 완료")
+        
+        conn.commit()
+        cur.close()
+        conn.close()
+        
+        print(f"\n✅ 총 {len(created_interviews)}명 면접 세션 생성 완료")
+        
+        return jsonify({
+            "success": True,
+            "created_count": len(created_interviews),
+            "interviews": created_interviews
+        }), 200
+        
+    except Exception as e:
+        print(f"❌ [면접 세션 생성] 실패: {e}")
         import traceback
         traceback.print_exc()
         return jsonify({"success": False, "error": str(e)}), 500
@@ -589,7 +990,7 @@ def get_all_jds():
         
         query = f"""
             SELECT jd_id, title, company, is_active, created_at
-            FROM rag.job_descriptions
+            FROM interview.job_descriptions
             {where_clause}
             ORDER BY created_at DESC
         """

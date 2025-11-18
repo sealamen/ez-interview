@@ -116,6 +116,11 @@
             color: white;
         }
 
+        .btn-secondary.active {
+            background: #667eea !important;
+            color: white !important;
+        }
+
         .btn-success {
             background: #28a745;
             color: white;
@@ -185,6 +190,36 @@
             color: white;
         }
 
+        .badge-screening {
+            background: #17a2b8;
+            color: white;
+        }
+
+        .badge-screening_passed {
+            background: #10b981;
+            color: white;
+        }
+
+        .badge-screening_rejected {
+            background: #dc3545;
+            color: white;
+        }
+
+        .badge-interview_ready {
+            background: #667eea;
+            color: white;
+        }
+
+        .badge-interview_in_progress {
+            background: #f59e0b;
+            color: white;
+        }
+
+        .badge-interview_completed {
+            background: #06b6d4;
+            color: white;
+        }
+
         .badge-passed {
             background: #28a745;
             color: white;
@@ -197,6 +232,26 @@
 
         .badge-interviewed {
             background: #17a2b8;
+            color: white;
+        }
+
+        .badge-success {
+            background: #10b981;
+            color: white;
+        }
+
+        .badge-warning {
+            background: #f59e0b;
+            color: white;
+        }
+
+        .badge-primary {
+            background: #667eea;
+            color: white;
+        }
+
+        .badge-info {
+            background: #06b6d4;
             color: white;
         }
 
@@ -601,9 +656,13 @@
                             <option value="">전체</option>
                             <option value="pending">대기</option>
                             <option value="screening">서류전형</option>
-                            <option value="passed">통과</option>
+                            <option value="screening_passed">서류합격</option>
+                            <option value="screening_rejected">서류불합격</option>
+                            <option value="interview_ready">면접대기</option>
+                            <option value="interview_in_progress">면접중</option>
+                            <option value="interview_completed">면접완료</option>
+                            <option value="passed">최종합격</option>
                             <option value="rejected">불합격</option>
-                            <option value="interviewed">면접완료</option>
                         </select>
                     </div>
 
@@ -664,35 +723,49 @@
         <div id="screening-tab" class="tab-content">
             <div class="card">
                 <div class="card-header">
-                    <div class="card-title">📋 서류 전형 실행</div>
+                    <div class="card-title">📋 서류 전형</div>
                 </div>
 
+                <!-- Step 1: JD 업로드 -->
                 <div class="form-group">
-                    <label class="form-label">JD 선택</label>
-                    <select id="jdSelect" class="form-input">
-                        <option value="">JD를 선택하세요</option>
-                    </select>
+                    <label class="form-label">1️⃣ JD 파일 업로드</label>
+                    <div style="display: flex; gap: 10px; align-items: center;">
+                        <input type="file" id="jdFileInput" accept=".pdf,.docx,.txt" style="flex: 1;">
+                        <input type="text" id="jdTitle" placeholder="포지션명 (선택)" class="form-input" style="flex: 1;">
+                        <input type="text" id="jdCompany" placeholder="회사명 (선택)" class="form-input" style="flex: 1;">
+                        <button class="btn btn-primary" onclick="uploadJD()" style="white-space: nowrap;">📤 업로드</button>
+                    </div>
+                    <small style="color: #666; margin-top: 5px; display: block;">* 포지션명/회사명은 JD에서 자동 추출되지만 직접 입력할 수도 있습니다.</small>
                 </div>
 
-                <div class="form-group">
-                    <label class="form-label">합격 인원 (Top N)</label>
-                    <input type="number" id="topN" class="form-input" value="10" min="1">
+                <div id="jdUploadStatus" style="margin-top: 10px; display: none;"></div>
+
+                <!-- Step 2: 키워드 선택 -->
+                <div id="keywordSection" style="margin-top: 30px; display: none;">
+                    <div class="form-group">
+                        <label class="form-label">2️⃣ 검색 키워드 선택 (최대 10개)</label>
+                        <div id="keywordList" style="display: flex; flex-wrap: wrap; gap: 10px; padding: 15px; background: #f9f9f9; border-radius: 8px; min-height: 80px;">
+                            <!-- 동적 생성 -->
+                        </div>
+                    </div>
+
+                    <div class="form-group">
+                        <label class="form-label">합격 인원 (Top N)</label>
+                        <input type="number" id="topN" class="form-input" value="5" min="1" max="20" style="width: 150px;">
+                    </div>
+
+                    <button class="btn btn-primary" onclick="runScreening()" style="margin-top: 15px;">🚀 서류 전형 시작</button>
                 </div>
 
-                <div class="form-group">
-                    <label class="form-label">최소 점수</label>
-                    <input type="number" id="minScore" class="form-input" value="50" min="0" max="100">
-                </div>
-
-                <button class="btn btn-primary" onclick="runScreening()">🚀 서류 전형 시작</button>
-
+                <!-- Step 3: 결과 -->
                 <div id="screeningResults" style="margin-top: 30px;"></div>
             </div>
         </div>
 
         <!-- 4. 면접 관리 탭 -->
         <div id="interviews-tab" class="tab-content">
-            <div class="card">
+            <!-- 면접 목록 뷰 -->
+            <div id="interviewListView" class="card">
                 <div class="card-header">
                     <div class="card-title">🎤 면접 세션 목록</div>
                     <button class="btn btn-primary" onclick="loadInterviewSessions()">🔄 새로고침</button>
@@ -715,6 +788,36 @@
                     </tbody>
                 </table>
             </div>
+
+            <!-- 면접 진행 뷰 (숨김) -->
+            <div id="interviewDetailView" style="display: none;">
+                <div class="card" style="margin-bottom: 0;">
+                    <div class="card-header">
+                        <div class="card-title">🎤 <span id="interviewCandidateName"></span> 면접 진행</div>
+                        <button class="btn btn-secondary" onclick="backToInterviewList()">← 목록으로</button>
+                    </div>
+                </div>
+
+                <!-- 면접 진행 화면 (2단 레이아웃) -->
+                <div style="display: flex; gap: 20px; height: calc(100vh - 250px);">
+                    <!-- 왼쪽: 이력서/포트폴리오 뷰어 -->
+                    <div style="flex: 0 0 45%; background: white; border-radius: 8px; box-shadow: 0 2px 8px rgba(0,0,0,0.1); display: flex; flex-direction: column; overflow: hidden;">
+                        <div style="padding: 15px; background: #f9fafb; border-bottom: 2px solid #e5e7eb;">
+                            <div style="display: flex; gap: 10px;" id="interviewFileTabs">
+                                <!-- 동적 생성 -->
+                            </div>
+                        </div>
+                        <div id="interviewFileViewer" style="flex: 1; overflow: auto; padding: 20px; background: #f9fafb;">
+                            <div style="text-align: center; color: #999; padding: 50px;">파일을 선택하세요</div>
+                        </div>
+                    </div>
+
+                    <!-- 오른쪽: 면접 화면 (iframe) -->
+                    <div style="flex: 1; background: white; border-radius: 8px; box-shadow: 0 2px 8px rgba(0,0,0,0.1); overflow: hidden;">
+                        <iframe id="interviewFrame" style="width: 100%; height: 100%; border: none;"></iframe>
+                    </div>
+                </div>
+            </div>
         </div>
 
         <!-- 5. 리포트 탭 -->
@@ -729,10 +832,10 @@
                     <thead>
                         <tr>
                             <th>지원자</th>
-                            <th>포지션</th>
-                            <th>종합 점수</th>
-                            <th>추천</th>
-                            <th>생성일</th>
+                            <th>파일명</th>
+                            <th>상태</th>
+                            <th>리포트</th>
+                            <th>업데이트 일시</th>
                             <th>작업</th>
                         </tr>
                     </thead>
@@ -781,6 +884,12 @@
             // 선택된 탭/컨텐츠 활성화
             if (event && event.target) {
                 event.target.classList.add('active');
+            } else {
+                // URL 파라미터로 탭 선택된 경우
+                const tabButton = Array.from(document.querySelectorAll('.tab')).find(
+                    btn => btn.getAttribute('onclick').includes(`'${tabName}'`)
+                );
+                if (tabButton) tabButton.classList.add('active');
             }
             document.getElementById(`${tabName}-tab`).classList.add('active');
 
@@ -1003,7 +1112,12 @@
             const statusLabels = {
                 'pending': '대기',
                 'screening': '서류전형',
-                'passed': '통과',
+                'screening_passed': '서류합격',
+                'screening_rejected': '서류불합격',
+                'interview_ready': '면접대기',
+                'interview_in_progress': '면접중',
+                'interview_completed': '면접완료',
+                'passed': '최종합격',
                 'rejected': '불합격',
                 'interviewed': '면접완료'
             };
@@ -1148,50 +1262,290 @@
         }
 
         // JD 목록 로드
-        async function loadJDs() {
-            try {
-                const response = await fetch('/api/jds?is_active=true');
-                const result = await response.json();
+        // ========================================
+        // 서류 전형 관련 함수
+        // ========================================
+        
+        let currentJdId = null;
+        let currentKeywords = [];
+        let selectedKeywords = [];
 
-                const jdSelect = document.getElementById('jdSelect');
-                jdSelect.innerHTML = '<option value="">JD를 선택하세요</option>';
+        // 1. JD 업로드
+        async function uploadJD() {
+            const fileInput = document.getElementById('jdFileInput');
+            const title = document.getElementById('jdTitle').value.trim();
+            const company = document.getElementById('jdCompany').value.trim();
 
-                if (result.success && result.jds.length > 0) {
-                    result.jds.forEach(jd => {
-                        const option = document.createElement('option');
-                        option.value = jd.jd_id;
-                        option.textContent = `${jd.title} - ${jd.company}`;
-                        jdSelect.appendChild(option);
-                    });
-                }
-            } catch (error) {
-                console.error('JD 로드 실패:', error);
-            }
-        }
-
-        // 3. 서류 전형 실행
-        async function runScreening() {
-            const jdId = document.getElementById('jdSelect').value;
-            const topN = parseInt(document.getElementById('topN').value);
-            const minScore = parseFloat(document.getElementById('minScore').value);
-
-            if (!jdId) {
-                alert('JD를 선택하세요.');
+            if (!fileInput.files || fileInput.files.length === 0) {
+                alert('JD 파일을 선택하세요.');
                 return;
             }
 
-            if (confirm(`서류 전형을 시작하시겠습니까?\n- 합격 인원: 상위 ${topN}명\n- 최소 점수: ${minScore}점`)) {
+            const formData = new FormData();
+            formData.append('file', fileInput.files[0]);
+            if (title) formData.append('title', title);
+            if (company) formData.append('company', company);
+
+            const statusDiv = document.getElementById('jdUploadStatus');
+            statusDiv.innerHTML = '⏳ JD 업로드 및 분석 중...';
+            statusDiv.style.display = 'block';
+            statusDiv.style.color = '#667eea';
+
+            try {
+                const response = await fetch('/api/jds/upload', {
+                    method: 'POST',
+                    body: formData
+                });
+
+                const result = await response.json();
+
+                if (result.success) {
+                    currentJdId = result.jd_id;
+                    currentKeywords = result.keywords || [];
+
+                    statusDiv.innerHTML = `✅ JD 업로드 완료: ${result.title} (${result.company})`;
+                    statusDiv.style.color = '#10b981';
+
+                    // 키워드 섹션 표시
+                    displayKeywords(currentKeywords);
+                    document.getElementById('keywordSection').style.display = 'block';
+
+                    // 입력 초기화
+                    fileInput.value = '';
+                    document.getElementById('jdTitle').value = '';
+                    document.getElementById('jdCompany').value = '';
+                } else {
+                    statusDiv.innerHTML = `❌ 업로드 실패: ${result.error}`;
+                    statusDiv.style.color = '#ef4444';
+                }
+            } catch (error) {
+                statusDiv.innerHTML = `❌ 오류: ${error.message}`;
+                statusDiv.style.color = '#ef4444';
+            }
+        }
+
+        // 2. 키워드 표시
+        function displayKeywords(keywords) {
+            const keywordList = document.getElementById('keywordList');
+            selectedKeywords = [];
+
+            let html = '';
+            keywords.forEach((kw, idx) => {
+                html += `
+                    <label style="display: inline-flex; align-items: center; gap: 5px; padding: 8px 12px; background: white; border: 2px solid #e0e0e0; border-radius: 6px; cursor: pointer; transition: all 0.2s;">
+                        <input type="checkbox" id="kw-${idx}" value="${kw}" onchange="toggleKeyword(this)" style="cursor: pointer;">
+                        <span style="font-weight: bold;">${kw}</span>
+                    </label>
+                `;
+            });
+
+            keywordList.innerHTML = html;
+        }
+
+        // 3. 키워드 선택 토글
+        function toggleKeyword(checkbox) {
+            const keyword = checkbox.value;
+            
+            if (checkbox.checked) {
+                if (selectedKeywords.length >= 10) {
+                    alert('최대 10개까지만 선택할 수 있습니다.');
+                    checkbox.checked = false;
+                    return;
+                }
+                selectedKeywords.push(keyword);
+                checkbox.parentElement.style.background = '#667eea';
+                checkbox.parentElement.style.color = 'white';
+                checkbox.parentElement.style.borderColor = '#667eea';
+            } else {
+                selectedKeywords = selectedKeywords.filter(k => k !== keyword);
+                checkbox.parentElement.style.background = 'white';
+                checkbox.parentElement.style.color = 'black';
+                checkbox.parentElement.style.borderColor = '#e0e0e0';
+            }
+        }
+
+        // 4. 서류 전형 실행
+        async function runScreening() {
+            if (!currentJdId) {
+                alert('먼저 JD를 업로드하세요.');
+                return;
+            }
+
+            if (selectedKeywords.length === 0) {
+                alert('최소 1개 이상의 키워드를 선택하세요.');
+                return;
+            }
+
+            const topN = parseInt(document.getElementById('topN').value);
+
+            if (confirm(`서류 전형을 시작하시겠습니까?\n- 선택 키워드: ${selectedKeywords.join(', ')}\n- 합격 인원: 상위 ${topN}명`)) {
+                const resultsDiv = document.getElementById('screeningResults');
+                resultsDiv.innerHTML = '⏳ 서류 전형 진행 중...';
+
                 try {
                     const response = await fetch('/api/screening/run', {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ jd_id: jdId, top_n: topN, min_score: minScore, auto_pass: false })
+                        body: JSON.stringify({ 
+                            jd_id: currentJdId, 
+                            keywords: selectedKeywords,
+                            top_n: topN
+                        })
                     });
 
                     const result = await response.json();
 
                     if (result.success) {
                         displayScreeningResults(result);
+                    } else {
+                        alert(`실패: ${result.error}`);
+                        resultsDiv.innerHTML = '';
+                    }
+                } catch (error) {
+                    alert(`오류: ${error.message}`);
+                    resultsDiv.innerHTML = '';
+                }
+            }
+        }
+
+        // 5. 결과 표시
+        function displayScreeningResults(result) {
+            let html = `
+                <div style="background: #f0f9ff; padding: 20px; border-radius: 8px; border-left: 4px solid #667eea; margin-bottom: 20px;">
+                    <h3 style="margin: 0 0 10px 0;">✅ 서류 전형 완료</h3>
+                    <p style="margin: 5px 0;"><strong>JD:</strong> ${result.jd_title} (${result.company})</p>
+                    <p style="margin: 5px 0;"><strong>검색 키워드:</strong> ${result.keywords.join(', ')}</p>
+                    <p style="margin: 5px 0;"><strong>통과 인원:</strong> ${result.passed_count}명</p>
+                    
+                    <div style="margin-top: 15px; display: flex; gap: 10px;">
+                        <button class="btn btn-primary" onclick="passAllScreening('${result.jd_id}', '${result.jd_title}', '${result.company}')" style="padding: 8px 16px;">
+                            ✅ 전체 합격 처리
+                        </button>
+                        <button class="btn btn-primary" onclick="passSelectedScreening('${result.jd_id}', '${result.jd_title}', '${result.company}')" style="padding: 8px 16px;">
+                            ✅ 선택 합격 처리
+                        </button>
+                        <button class="btn btn-danger" onclick="rejectSelectedScreening()" style="padding: 8px 16px;">
+                            ❌ 선택 불합격 처리
+                        </button>
+                    </div>
+                </div>
+
+                <table style="width: 100%; border-collapse: collapse;">
+                    <thead>
+                        <tr>
+                            <th style="padding: 12px; background: #667eea; color: white; text-align: center; width: 50px;">
+                                <input type="checkbox" id="selectAllScreening" onchange="toggleAllScreeningSelection()" style="cursor: pointer;">
+                            </th>
+                            <th style="padding: 12px; background: #667eea; color: white; text-align: left;">순위</th>
+                            <th style="padding: 12px; background: #667eea; color: white; text-align: left;">지원자</th>
+                            <th style="padding: 12px; background: #667eea; color: white; text-align: center;">유사도</th>
+                            <th style="padding: 12px; background: #667eea; color: white; text-align: center;">매칭률</th>
+                            <th style="padding: 12px; background: #667eea; color: white; text-align: left;">매칭 키워드</th>
+                            <th style="padding: 12px; background: #667eea; color: white; text-align: center;">작업</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+            `;
+
+            result.results.forEach((r) => {
+                const scoreColor = r.similarity_score >= 70 ? '#10b981' : r.similarity_score >= 50 ? '#f59e0b' : '#ef4444';
+                html += `
+                    <tr style="border-bottom: 1px solid #e0e0e0;">
+                        <td style="padding: 12px; text-align: center;">
+                            <input type="checkbox" class="screening-checkbox" value="${r.session_id}" data-name="${r.name}" style="cursor: pointer;">
+                        </td>
+                        <td style="padding: 12px;">🏅 ${r.rank}</td>
+                        <td style="padding: 12px;"><strong>${r.name}</strong></td>
+                        <td style="padding: 12px; text-align: center;">
+                            <span style="background: ${scoreColor}; color: white; padding: 4px 12px; border-radius: 4px; font-weight: bold;">
+                                ${r.similarity_score}%
+                            </span>
+                        </td>
+                        <td style="padding: 12px; text-align: center;">
+                            <span style="color: #667eea; font-weight: bold;">${r.match_rate}%</span>
+                        </td>
+                        <td style="padding: 12px;">
+                            ${r.matched_keywords.slice(0, 5).map(kw => `<span style="background: #e0e7ff; color: #667eea; padding: 3px 8px; border-radius: 4px; font-size: 12px; margin-right: 4px;">${kw}</span>`).join('')}
+                            ${r.matched_keywords.length > 5 ? `<span style="color: #666;">+${r.matched_keywords.length - 5}개</span>` : ''}
+                        </td>
+                        <td style="padding: 12px; text-align: center;">
+                            <button class="btn btn-primary" onclick="viewCandidate('${r.session_id}')" style="padding: 6px 12px; font-size: 13px;">📄 보기</button>
+                        </td>
+                    </tr>
+                `;
+            });
+
+            html += `</tbody></table>`;
+            document.getElementById('screeningResults').innerHTML = html;
+        }
+
+        // 전체 선택/해제
+        function toggleAllScreeningSelection() {
+            const selectAll = document.getElementById('selectAllScreening');
+            const checkboxes = document.querySelectorAll('.screening-checkbox');
+            checkboxes.forEach(cb => cb.checked = selectAll.checked);
+        }
+
+        // 전체 합격 처리
+        async function passAllScreening(jdId, jdTitle, company) {
+            const checkboxes = document.querySelectorAll('.screening-checkbox');
+            const sessionIds = Array.from(checkboxes).map(cb => cb.value);
+            
+            if (sessionIds.length === 0) {
+                alert('합격 처리할 지원자가 없습니다.');
+                return;
+            }
+
+            if (confirm(`전체 ${sessionIds.length}명을 서류 합격 처리하고 면접을 생성하시겠습니까?`)) {
+                await processScreeningPass(sessionIds, jdId, jdTitle, company);
+            }
+        }
+
+        // 선택 합격 처리
+        async function passSelectedScreening(jdId, jdTitle, company) {
+            const checkboxes = document.querySelectorAll('.screening-checkbox:checked');
+            const sessionIds = Array.from(checkboxes).map(cb => cb.value);
+            
+            if (sessionIds.length === 0) {
+                alert('합격 처리할 지원자를 선택하세요.');
+                return;
+            }
+
+            const names = Array.from(checkboxes).map(cb => cb.dataset.name).join(', ');
+            
+            if (confirm(`선택된 ${sessionIds.length}명(${names})을 서류 합격 처리하고 면접을 생성하시겠습니까?`)) {
+                await processScreeningPass(sessionIds, jdId, jdTitle, company);
+            }
+        }
+
+        // 선택 불합격 처리
+        async function rejectSelectedScreening() {
+            const checkboxes = document.querySelectorAll('.screening-checkbox:checked');
+            const sessionIds = Array.from(checkboxes).map(cb => cb.value);
+            
+            if (sessionIds.length === 0) {
+                alert('불합격 처리할 지원자를 선택하세요.');
+                return;
+            }
+
+            const names = Array.from(checkboxes).map(cb => cb.dataset.name).join(', ');
+            
+            if (confirm(`선택된 ${sessionIds.length}명(${names})을 불합격 처리하시겠습니까?`)) {
+                try {
+                    const response = await fetch('/api/screening/pass', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ 
+                            session_ids: sessionIds,
+                            action: 'reject'
+                        })
+                    });
+
+                    const result = await response.json();
+
+                    if (result.success) {
+                        alert(`✅ ${result.updated_count}명 불합격 처리 완료`);
+                        loadCandidates(); // 지원자 목록 새로고침
                     } else {
                         alert(`실패: ${result.error}`);
                     }
@@ -1201,45 +1555,57 @@
             }
         }
 
-        function displayScreeningResults(result) {
-            let html = `
-                <h3>✅ 서류 전형 완료</h3>
-                <p><strong>JD:</strong> ${result.jd_title}</p>
-                <p><strong>통과 인원:</strong> ${result.passed_count}명 / ${result.total_candidates}명</p>
-                <table>
-                    <thead>
-                        <tr>
-                            <th>순위</th>
-                            <th>지원자</th>
-                            <th>종합 점수</th>
-                            <th>기술 매칭</th>
-                            <th>매칭된 기술</th>
-                            <th>작업</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-            `;
+        // 합격 처리 + 면접 생성
+        async function processScreeningPass(sessionIds, jdId, jdTitle, company) {
+            try {
+                // 1. 상태를 screening_passed로 업데이트
+                const passResponse = await fetch('/api/screening/pass', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ 
+                        session_ids: sessionIds,
+                        jd_id: jdId,
+                        action: 'pass'
+                    })
+                });
 
-            result.results.forEach((r, idx) => {
-                const scoreClass = r.total_score >= 70 ? 'high' : r.total_score >= 50 ? 'medium' : 'low';
-                html += `
-                    <tr>
-                        <td>${idx + 1}</td>
-                        <td>${r.anonymous_id}</td>
-                        <td><span class="score ${scoreClass}">${r.total_score.toFixed(1)}점</span></td>
-                        <td>${r.skill_match_score.toFixed(1)}점</td>
-                        <td>
-                            ${r.matched_skills.slice(0, 3).map(s => `<span class="skill-tag matched">${s}</span>`).join(' ')}
-                        </td>
-                        <td>
-                            <button class="btn btn-success" onclick="createInterviewSession('${r.candidate_id}', '${result.jd_id}')">면접 생성</button>
-                        </td>
-                    </tr>
-                `;
-            });
+                const passResult = await passResponse.json();
 
-            html += `</tbody></table>`;
-            document.getElementById('screeningResults').innerHTML = html;
+                if (!passResult.success) {
+                    alert(`상태 업데이트 실패: ${passResult.error}`);
+                    return;
+                }
+
+                // 2. 면접 세션 생성
+                const interviewResponse = await fetch('/api/screening/create-interviews', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ 
+                        session_ids: sessionIds,
+                        jd_id: jdId,
+                        jd_title: jdTitle,
+                        company: company
+                    })
+                });
+
+                const interviewResult = await interviewResponse.json();
+
+                if (interviewResult.success) {
+                    alert(`✅ ${interviewResult.created_count}명 면접 생성 완료!\n\n면접 관리 탭에서 확인하세요.`);
+                    
+                    // UI 새로고침
+                    loadCandidates();
+                    switchTab('interviews');
+                } else {
+                    alert(`면접 생성 실패: ${interviewResult.error}`);
+                }
+            } catch (error) {
+                alert(`오류: ${error.message}`);
+            }
+        }
+
+        async function loadJDs() {
+            // 기존 함수 유지 (필요시)
         }
 
         // 4. 면접 세션 생성
@@ -1277,20 +1643,42 @@
                     tbody.innerHTML = '';
 
                     if (result.sessions.length === 0) {
-                        tbody.innerHTML = '<tr><td colspan="5" class="empty">면접 세션이 없습니다.</td></tr>';
+                        tbody.innerHTML = '<tr><td colspan="5" class="empty">면접 대기 중인 지원자가 없습니다.</td></tr>';
                         return;
                     }
 
                     result.sessions.forEach(session => {
+                        // 상태에 따른 배지 색상
+                        let badgeClass = 'info';
+                        let statusText = session.status;
+                        
+                        if (session.status === 'interview_ready') {
+                            badgeClass = 'success';
+                            statusText = '면접 대기';
+                        } else if (session.status === 'interview_in_progress') {
+                            badgeClass = 'warning';
+                            statusText = '면접 진행중';
+                        } else if (session.status === 'interview_completed') {
+                            badgeClass = 'primary';
+                            statusText = '면접 완료';
+                        }
+
+                        // 액션 버튼 결정
+                        let actionButtons = '';
+                        if (session.status === 'interview_ready' || session.status === 'interview_in_progress') {
+                            actionButtons = `<button class="btn btn-primary" onclick="startInterview('${session.session_id}')">🎤 면접 시작</button>`;
+                        }
+                        if (session.report_path) {
+                            actionButtons += ` <button class="btn btn-secondary" onclick="viewReport('${session.session_id}')" style="margin-left: 5px;">📊 리포트 보기</button>`;
+                        }
+
                         const row = `
                             <tr>
-                                <td>${session.anonymous_id}</td>
-                                <td>${session.jd_title}</td>
-                                <td><span class="badge badge-${session.status}">${session.status}</span></td>
+                                <td><strong>${session.name}</strong></td>
+                                <td>${session.status === 'interview_ready' ? '서류 합격 → 면접 대기' : statusText}</td>
+                                <td><span class="badge badge-${badgeClass}">${statusText}</span></td>
                                 <td>${new Date(session.created_at).toLocaleString('ko-KR')}</td>
-                                <td>
-                                    <button class="btn btn-primary" onclick="startInterview('${session.session_id}')">면접 시작</button>
-                                </td>
+                                <td>${actionButtons || '-'}</td>
                             </tr>
                         `;
                         tbody.innerHTML += row;
@@ -1298,12 +1686,114 @@
                 }
             } catch (error) {
                 console.error('면접 세션 로드 실패:', error);
+                const tbody = document.getElementById('interviewsTableBody');
+                tbody.innerHTML = '<tr><td colspan="5" class="empty">면접 세션을 불러오는데 실패했습니다.</td></tr>';
             }
         }
 
-        function startInterview(sessionId) {
-            // 기존 면접 페이지로 이동 (session_id 전달)
-            window.location.href = `/?session_id=${sessionId}`;
+        // 면접 시작 함수 수정
+        async function startInterview(sessionId) {
+            try {
+                // 세션 정보 조회
+                const response = await fetch(`/api/interview-sessions/${sessionId}`);
+                const result = await response.json();
+
+                if (!result.success) {
+                    alert('세션 정보를 불러올 수 없습니다.');
+                    return;
+                }
+
+                const session = result.session;
+
+                // 목록 뷰 숨기고 면접 뷰 표시
+                document.getElementById('interviewListView').style.display = 'none';
+                document.getElementById('interviewDetailView').style.display = 'block';
+                document.getElementById('interviewCandidateName').textContent = session.name;
+
+                // 파일 탭 생성
+                const fileTabs = document.getElementById('interviewFileTabs');
+                fileTabs.innerHTML = '';
+
+                if (session.files && session.files.length > 0) {
+                    session.files.forEach((file, index) => {
+                        const tabLabel = file.type === 'resume' ? '📄 이력서' : '📎 포트폴리오';
+                        const tab = document.createElement('button');
+                        tab.className = 'btn btn-secondary' + (index === 0 ? ' active' : '');
+                        tab.textContent = tabLabel;
+                        tab.style.cssText = 'padding: 8px 16px; font-size: 14px;';
+                        tab.onclick = () => showInterviewFile(file, tab);
+                        fileTabs.appendChild(tab);
+                    });
+
+                    // 첫 번째 파일 자동 표시
+                    showInterviewFile(session.files[0]);
+                } else {
+                    fileTabs.innerHTML = '<div style="color: #999;">업로드된 파일이 없습니다.</div>';
+                }
+
+                // 면접 페이지를 iframe에 로드
+                const interviewFrame = document.getElementById('interviewFrame');
+                interviewFrame.src = `/?session_id=${sessionId}`;
+
+            } catch (error) {
+                console.error('면접 시작 실패:', error);
+                alert('면접을 시작할 수 없습니다.');
+            }
+        }
+
+        // 면접 파일 표시
+        function showInterviewFile(file, clickedTab = null) {
+            const fileViewer = document.getElementById('interviewFileViewer');
+            
+            // 탭 활성화 상태 변경
+            if (clickedTab) {
+                document.querySelectorAll('#interviewFileTabs .btn').forEach(tab => {
+                    tab.classList.remove('active');
+                    tab.style.background = '';
+                });
+                clickedTab.classList.add('active');
+                clickedTab.style.background = '#667eea';
+                clickedTab.style.color = 'white';
+            }
+
+            // 파일 경로 구성
+            const filePath = `/uploads/${file.file_path}`;
+            
+            // PDF 뷰어 생성
+            const isPdf = file.file_path.toLowerCase().endsWith('.pdf');
+            
+            if (isPdf) {
+                fileViewer.innerHTML = `
+                    <embed 
+                        src="${filePath}" 
+                        type="application/pdf" 
+                        width="100%" 
+                        height="100%" 
+                        style="border: none; min-height: 600px;"
+                    />
+                `;
+            } else {
+                fileViewer.innerHTML = `
+                    <div style="text-align: center; padding: 50px;">
+                        <p style="color: #666; margin-bottom: 20px;">이 파일 형식은 미리보기를 지원하지 않습니다.</p>
+                        <a href="${filePath}" download="${file.original_filename}" class="btn btn-primary">
+                            📥 ${file.original_filename} 다운로드
+                        </a>
+                    </div>
+                `;
+            }
+        }
+
+        // 목록으로 돌아가기
+        function backToInterviewList() {
+            document.getElementById('interviewListView').style.display = 'block';
+            document.getElementById('interviewDetailView').style.display = 'none';
+            
+            // iframe 초기화
+            document.getElementById('interviewFrame').src = 'about:blank';
+            
+            // 목록 새로고침
+            loadInterviewSessions();
         }
 
         // 6. 리포트 목록 로드
@@ -1322,16 +1812,15 @@
                     }
 
                     result.reports.forEach(report => {
-                        const scoreClass = report.overall_score >= 70 ? 'high' : report.overall_score >= 50 ? 'medium' : 'low';
                         const row = `
                             <tr>
-                                <td>${report.anonymous_id}</td>
-                                <td>${report.jd_title}</td>
-                                <td><span class="score ${scoreClass}">${report.overall_score ? report.overall_score.toFixed(1) : 'N/A'}</span></td>
-                                <td><span class="badge badge-${report.recommendation}">${report.recommendation || 'pending'}</span></td>
-                                <td>${new Date(report.generated_at).toLocaleString('ko-KR')}</td>
+                                <td>${report.name}</td>
+                                <td>${report.original_filename}</td>
+                                <td><span class="badge badge-${report.status}">${report.status}</span></td>
+                                <td>${report.report_path ? '✅ 생성됨' : '❌ 없음'}</td>
+                                <td>${new Date(report.updated_at).toLocaleString('ko-KR')}</td>
                                 <td>
-                                    <button class="btn btn-primary" onclick="viewReport('${report.report_id}')">보기</button>
+                                    ${report.report_path ? '<button class="btn btn-primary" onclick="viewReport(\'' + report.session_id + '\')">보기</button>' : '<span class="empty">리포트 없음</span>'}
                                 </td>
                             </tr>
                         `;
@@ -1343,8 +1832,9 @@
             }
         }
 
-        function viewReport(reportId) {
-            window.location.href = `/reports/${reportId}`;
+        function viewReport(sessionId) {
+            // report_path에서 실제 리포트 파일을 읽어 표시하는 로직 필요
+            window.open(`/reports/${sessionId}`, '_blank');
         }
 
         // 지원자 상세보기 모달
@@ -1390,6 +1880,11 @@
                 console.error('상세보기 실패:', error);
                 alert('상세 정보를 불러오는데 실패했습니다.');
             }
+        }
+
+        // 별칭 함수 (서류전형 결과에서 호출용)
+        function viewCandidate(sessionId) {
+            viewCandidateDetail(sessionId);
         }
 
         // 파일 미리보기 표시
