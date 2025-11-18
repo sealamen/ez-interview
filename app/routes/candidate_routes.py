@@ -307,12 +307,22 @@ def get_all_candidates():
         cur.execute(f"SELECT COUNT(*) FROM interview.candidates {where_clause}", params)
         total = cur.fetchone()[0]
         
-        # 지원자 조회
+        # 지원자 조회 + 포트폴리오 유무 체크 (LEFT JOIN)
         query = f"""
-            SELECT session_id, name, status, uploaded_at, created_at, report_path
-            FROM interview.candidates
+            SELECT 
+                c.session_id, 
+                c.name, 
+                c.status, 
+                c.uploaded_at, 
+                c.created_at, 
+                c.report_path,
+                EXISTS(
+                    SELECT 1 FROM interview.files f 
+                    WHERE f.session_id = c.session_id AND f.type = 'portfolio'
+                ) as has_portfolio
+            FROM interview.candidates c
             {where_clause}
-            ORDER BY uploaded_at DESC
+            ORDER BY c.uploaded_at DESC
             LIMIT %s OFFSET %s
         """
         params.extend([limit, offset])
@@ -328,7 +338,8 @@ def get_all_candidates():
                 'status': row[2],
                 'uploaded_at': row[3].isoformat() if row[3] else None,
                 'created_at': row[4].isoformat() if row[4] else None,
-                'report_path': row[5]
+                'report_path': row[5],
+                'has_portfolio': row[6]
             })
         
         cur.close()
@@ -667,12 +678,62 @@ def serve_uploaded_file(filename):
         파일 스트림 또는 404 에러
     """
     try:
-        uploads_dir = os.path.join(os.getcwd(), 'uploads')
+        # app/uploads 경로 사용
+        uploads_dir = os.path.join(os.getcwd(), 'app', 'uploads')
         return send_from_directory(uploads_dir, filename)
         
     except Exception as e:
         print(f"❌ [파일 서빙] 실패: {filename}, 에러: {e}")
         return jsonify({"success": False, "error": "파일을 찾을 수 없습니다"}), 404
+
+
+@candidate_routes.route('/api/interview/files/<session_id>', methods=['GET'])
+def get_candidate_files(session_id):
+    """
+    특정 지원자의 파일 리스트 조회
+    
+    Response:
+    {
+        "success": true,
+        "files": [
+            {"id": 1, "type": "resume", "original_filename": "홍길동_이력서.pdf", "file_path": "resumes/홍길동_이력서.pdf"},
+            {"id": 2, "type": "portfolio", "original_filename": "홍길동_포트폴리오.pdf", "file_path": "portfolio/홍길동_포트폴리오.pdf"}
+        ]
+    }
+    """
+    try:
+        conn = get_connection()
+        cur = conn.cursor()
+        
+        cur.execute("""
+            SELECT id, type, original_filename, file_path
+            FROM interview.files
+            WHERE session_id = %s
+            ORDER BY type
+        """, (session_id,))
+        
+        rows = cur.fetchall()
+        
+        files = []
+        for row in rows:
+            files.append({
+                'id': row[0],
+                'type': row[1],
+                'original_filename': row[2],
+                'file_path': row[3]
+            })
+        
+        cur.close()
+        conn.close()
+        
+        return jsonify({
+            "success": True,
+            "files": files
+        }), 200
+        
+    except Exception as e:
+        print(f"❌ [파일 리스트 조회] 실패: {e}")
+        return jsonify({"success": False, "error": str(e)}), 500
 
 
 # ============================================================
