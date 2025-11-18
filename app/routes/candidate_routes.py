@@ -366,7 +366,7 @@ def get_candidate_detail(candidate_id):
     try:
         conn = get_connection()
         cur = conn.cursor()
-        
+
         cur.execute("""
             SELECT candidate_id, anonymous_id, original_filename, file_path, status, 
                    uploaded_at, structured_data
@@ -378,7 +378,7 @@ def get_candidate_detail(candidate_id):
         
         if not row:
             return jsonify({"success": False, "error": "지원자를 찾을 수 없습니다."}), 404
-        
+
         candidate = {
             'candidate_id': str(row[0]),
             'anonymous_id': row[1],
@@ -858,6 +858,7 @@ def upload_resumes_for_interview():
 def process_candidate_for_interview(name: str, files_dict: Dict) -> Dict:
     """
     단일 지원자 처리 (interview 스키마)
+    🔥 이력서 LLM 구조화 → interview.candidates 저장 → 파일별 임베딩
     
     Args:
         name: 지원자 이름
@@ -910,8 +911,9 @@ def process_candidate_for_interview(name: str, files_dict: Dict) -> Dict:
             """, (session_id, file_type, original_filename, saved_path))
             
             file_id = cur.fetchone()[0]
+            print(f"         ✅ interview.files 저장 완료 (file_id: {file_id})")
             
-            # 텍스트 추출 + 임베딩
+            # 텍스트 추출 + 구조화 + 임베딩
             chunks_count = embed_file_for_interview(
                 cur, session_id, file_id, file_info, file_type
             )
@@ -947,6 +949,7 @@ def process_candidate_for_interview(name: str, files_dict: Dict) -> Dict:
 def save_file_to_interview_storage(file_info: Dict, session_id: str, file_type: str) -> str:
     """
     파일을 app/uploads 폴더에 저장
+    파일명을 {session_id}_{file_type}.확장자 형태로 변경
     
     Args:
         file_info: {"filename": "...", "file_obj": <FileStorage>} 또는 {"filename": "...", "file_path": "..."}
@@ -954,15 +957,20 @@ def save_file_to_interview_storage(file_info: Dict, session_id: str, file_type: 
         file_type: "resume" | "portfolio"
     
     Returns:
-        저장된 파일의 상대 경로 (예: "resumes/홍길동_이력서.pdf")
+        저장된 파일의 상대 경로 (예: "resumes/abc123_resume.pdf")
     """
     # app/uploads/resumes/ 또는 app/uploads/portfolio/
     folder_name = "resumes" if file_type == "resume" else "portfolio"
     upload_dir = os.path.join("app", "uploads", folder_name)
     os.makedirs(upload_dir, exist_ok=True)
     
-    filename = file_info["filename"]
-    dest_path = os.path.join(upload_dir, filename)
+    # 원본 파일명에서 확장자 추출
+    original_filename = file_info["filename"]
+    _, ext = os.path.splitext(original_filename)
+    
+    # 새로운 파일명: {session_id}_{file_type}.확장자
+    new_filename = f"{session_id}_{file_type}{ext}"
+    dest_path = os.path.join(upload_dir, new_filename)
     
     # file_obj가 있으면 직접 저장, file_path가 있으면 복사
     if "file_obj" in file_info:
@@ -976,25 +984,21 @@ def save_file_to_interview_storage(file_info: Dict, session_id: str, file_type: 
         raise ValueError("file_info에 file_obj 또는 file_path가 필요합니다.")
     
     # 상대 경로 반환 (DB 저장용)
-    return os.path.join(folder_name, filename).replace("\\", "/")
-    dest_path = os.path.join(upload_dir, filename)
-    
-    # 파일 복사
-    import shutil
-    shutil.copy2(file_path, dest_path)
-    
-    # 상대 경로 반환 (DB 저장용)
-    return os.path.join(folder_name, filename).replace("\\", "/")
+    return os.path.join(folder_name, new_filename).replace("\\", "/")
 
 
 def embed_file_for_interview(cur, session_id: str, file_id: int, 
                              file_info: Dict, file_type: str) -> int:
     """
     파일 임베딩 및 rag.documents 테이블 저장
+    🔥 LLM 구조화 → 시맨틱 청킹 → 임베딩
+    
+    rag.documents 테이블 구조:
+    - id, session_id, doc_id, doc_type, file_name, chunk_index, content, embedding, created_at, metadata
     
     Args:
         cur: DB 커서
-        session_id: 세션 ID
+        session_id: 세션 ID (interview.candidates의 session_id)
         file_id: 파일 ID (interview.files의 id)
         file_info: {"filename": "...", "file_obj": <FileStorage>} 또는 {"filename": "...", "file_path": "..."}
         file_type: "resume" | "portfolio"
@@ -1007,54 +1011,95 @@ def embed_file_for_interview(cur, session_id: str, file_id: int,
         file_path = file_info["file_path"]
     else:
         # file_obj의 경우 이미 app/uploads에 저장되어 있음
+        # 저장된 파일명은 {session_id}_{file_type}.확장자 형태
         folder_name = "resumes" if file_type == "resume" else "portfolio"
-        # filename에서 경로 부분 제거 (순수 파일명만 사용)
-        filename_only = os.path.basename(file_info["filename"])
-        file_path = os.path.join("app", "uploads", folder_name, filename_only)
+        original_filename = file_info["filename"]
+        _, ext = os.path.splitext(original_filename)
+        new_filename = f"{session_id}_{file_type}{ext}"
+        file_path = os.path.join("app", "uploads", folder_name, new_filename)
     
-    # 1. 텍스트 추출
+    # 1️⃣ 텍스트 추출
+    print(f"         1️⃣ 텍스트 추출 중...")
     text = extract_text_from_file(file_path)
+    print(f"            ✅ {len(text)}자 추출")
     
-    # 2. 청킹 (512 토큰 단위)
-    chunks = split_text(text, chunk_size=512)
+    # 2️⃣ LLM 구조화 + 시맨틱 청킹 (이력서만)
+    chunks_with_metadata = []
     
-    if not chunks:
+    if file_type == "resume":
+        print(f"         2️⃣ 이력서 구조화 중 (LLM)...")
+        structured_resume_obj = structure_resume(text)
+        structured_resume = structured_resume_obj.model_dump() if hasattr(structured_resume_obj, 'model_dump') else structured_resume_obj.dict()
+        print(f"            ✅ 구조화 완료")
+        
+        # 3️⃣ 시맨틱 청킹
+        print(f"         3️⃣ 시맨틱 청킹 중...")
+        from app.utils.schemas import StructuredResume
+        from pydantic import parse_obj_as
+        
+        resume_obj = parse_obj_as(StructuredResume, structured_resume)
+        chunks = chunk_structured_resume(resume_obj)
+        chunks_with_metadata = chunks_to_text_with_metadata(chunks)
+        print(f"            ✅ {len(chunks_with_metadata)}개 청크 생성")
+        
+    else:
+        # 포트폴리오는 단순 청킹
+        print(f"         2️⃣ 포트폴리오 청킹 중...")
+        chunks = split_text(text, chunk_size=512)
+        chunks_with_metadata = [{"content": chunk, "metadata": {"type": "portfolio"}} for chunk in chunks]
+        print(f"            ✅ {len(chunks_with_metadata)}개 청크 생성")
+    
+    if not chunks_with_metadata:
         print(f"         ⚠️  청크 생성 실패 (텍스트가 비어있음)")
         return 0
     
-    # 3. 임베딩 생성 (배치 처리)
-    embeddings = get_embeddings(chunks)
-    
-    # 4. doc_id 생성 (UUID)
+    # 4️⃣ 임베딩 생성 및 rag.documents 테이블에 저장
+    print(f"         4️⃣ 임베딩 생성 및 rag.documents 저장 중...")
     doc_id = str(uuid.uuid4())
-    
-    # 5. 파일명 추출
     filename = file_info["filename"]
     
-    # 6. doc_type 설정
-    doc_type = file_type  # "resume" or "portfolio"
-    
-    # 7. DB 저장 (rag.documents 테이블 구조에 맞춤)
-    for idx, (chunk, embedding) in enumerate(zip(chunks, embeddings)):
-        metadata = {
-            "file_type": file_type,
-            "chunk_size": len(chunk)
-        }
+    try:
+        # chunks_with_metadata는 List[tuple[str, dict]] 형태
+        # 배치로 임베딩 생성 (성능 최적화)
+        contents = [chunk_tuple[0] for chunk_tuple in chunks_with_metadata]  # 튜플의 첫 번째 요소가 content
+        print(f"            📊 {len(contents)}개 청크 임베딩 생성 중...")
+        embeddings = get_embeddings(contents)
+        print(f"            ✅ 임베딩 생성 완료 (타입: {type(embeddings)})")
         
-        cur.execute("""
-            INSERT INTO rag.documents 
-            (session_id, doc_id, doc_type, file_name, chunk_index, content, embedding, metadata)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
-        """, (
-            session_id,      # session_id
-            doc_id,          # doc_id (UUID)
-            doc_type,        # doc_type ("resume" or "portfolio")
-            filename,        # file_name (파일명)
-            idx,             # chunk_index
-            chunk,           # content (청크 텍스트)
-            embedding,       # embedding (벡터)
-            json.dumps(metadata)  # metadata (JSONB)
-        ))
+        # embeddings가 리스트인지 확인
+        if not isinstance(embeddings, list):
+            print(f"            ⚠️ embeddings 타입 오류: {type(embeddings)}")
+            embeddings = [embeddings] if embeddings is not None else []
+        
+        for idx, (chunk_tuple, embedding) in enumerate(zip(chunks_with_metadata, embeddings)):
+            content = chunk_tuple[0]  # 튜플의 첫 번째 요소
+            metadata = chunk_tuple[1]  # 튜플의 두 번째 요소
+            metadata["file_type"] = file_type
+            metadata["file_id"] = file_id
+            
+            # rag.documents 테이블에 저장
+            # 컬럼: session_id, doc_id, doc_type, file_name, chunk_index, content, embedding, metadata
+            cur.execute("""
+                INSERT INTO rag.documents 
+                (session_id, doc_id, doc_type, file_name, chunk_index, content, embedding, metadata)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+            """, (
+                session_id,
+                doc_id,
+                file_type,  # doc_type: "resume" or "portfolio"
+                filename,   # file_name: 원본 파일명
+                idx,        # chunk_index: 청크 순서
+                content,    # content: 구조화된 텍스트
+                embedding,  # embedding: 벡터
+                json.dumps(metadata)  # metadata: JSONB
+            ))
+    except Exception as e:
+        print(f"            ❌ 임베딩 저장 실패: {e}")
+        import traceback
+        traceback.print_exc()
+        raise
     
-    return len(chunks)
+    print(f"            ✅ rag.documents 저장 완료: {len(chunks_with_metadata)}개 청크")
+    
+    return len(chunks_with_metadata)
 

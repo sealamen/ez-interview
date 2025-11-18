@@ -836,16 +836,24 @@
 
             selectedFiles = files;
 
-            // 파일 목록 HTML 생성
+            // 파일 목록 HTML 생성 (개별 삭제 버튼 포함)
             let html = `<p><strong>총 ${files.length}개 파일</strong></p>`;
             html += '<table style="width: 100%; border-collapse: collapse;">';
-            html += '<thead><tr><th style="text-align: left; padding: 8px; border-bottom: 2px solid #ddd;">파일명</th><th style="text-align: left; padding: 8px; border-bottom: 2px solid #ddd;">크기</th></tr></thead>';
+            html += '<thead><tr><th style="text-align: left; padding: 8px; border-bottom: 2px solid #ddd;">파일명</th><th style="text-align: left; padding: 8px; border-bottom: 2px solid #ddd;">크기</th><th style="text-align: center; padding: 8px; border-bottom: 2px solid #ddd; width: 80px;">작업</th></tr></thead>';
             html += '<tbody>';
             
-            files.forEach(file => {
+            files.forEach((file, index) => {
                 const size = (file.size / 1024).toFixed(2) + ' KB';
                 const icon = file.name.includes('이력서') ? '📄' : file.name.includes('포트폴리오') ? '📎' : '📋';
-                html += `<tr><td style="padding: 8px; border-bottom: 1px solid #eee;">${icon} ${file.name}</td><td style="padding: 8px; border-bottom: 1px solid #eee;">${size}</td></tr>`;
+                html += `
+                    <tr id="file-row-${index}">
+                        <td style="padding: 8px; border-bottom: 1px solid #eee;">${icon} ${file.name}</td>
+                        <td style="padding: 8px; border-bottom: 1px solid #eee;">${size}</td>
+                        <td style="padding: 8px; border-bottom: 1px solid #eee; text-align: center;">
+                            <button class="btn btn-danger" style="padding: 4px 12px; font-size: 12px;" onclick="removeFile(${index})">제거</button>
+                        </td>
+                    </tr>
+                `;
             });
             
             html += '</tbody></table>';
@@ -860,6 +868,21 @@
             document.getElementById('filePreview').style.display = 'none';
             document.getElementById('fileInput').value = '';
             document.getElementById('folderInput').value = '';
+        }
+
+        function removeFile(index) {
+            // 해당 인덱스의 파일 제거
+            selectedFiles.splice(index, 1);
+            
+            // 파일이 모두 제거되면 미리보기 숨김
+            if (selectedFiles.length === 0) {
+                clearFileSelection();
+                alert('모든 파일이 제거되었습니다.');
+                return;
+            }
+            
+            // 미리보기 재렌더링
+            showFilePreview(selectedFiles);
         }
 
         async function confirmAndUpload() {
