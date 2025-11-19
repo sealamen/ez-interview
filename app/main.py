@@ -53,6 +53,10 @@ def load_interview_home():
 
 @app.route("/admin")
 def load_admin_dashboard():
+    return render_template("admin/dashboard_v1.html")
+
+@app.route("/admin/old")
+def load_admin_dashboard_old():
     return render_template("admin/dashboard.html")
 
 # 엔트리

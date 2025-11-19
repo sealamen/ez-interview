@@ -110,6 +110,7 @@ def upload_single_candidate():
     
     Form Data:
     - file: 이력서 파일
+    - position: 지원 포지션 (선택)
     
     Response:
     {
@@ -127,17 +128,20 @@ def upload_single_candidate():
         if file.filename == '':
             return jsonify({"success": False, "error": "파일명이 없습니다."}), 400
         
-        # 임시 저장
-        temp_dir = "temp_uploads"
-        os.makedirs(temp_dir, exist_ok=True)
-        temp_path = os.path.join(temp_dir, file.filename)
-        file.save(temp_path)
+        # 지원 포지션 받기
+        position = request.form.get('position', '')
+        
+        # 파일명에서 경로 제거 (폴더 업로드 시 경로가 포함될 수 있음)
+        filename = os.path.basename(file.filename)
+        
+        # 세션 ID 생성 (UUID)
+        session_id = str(uuid.uuid4())
+        
+        # 파일 타입 판별 (파일명에 '포트폴리오' 또는 'portfolio' 포함 여부)
+        file_type = 'portfolio' if ('포트폴리오' in filename.lower() or 'portfolio' in filename.lower()) else 'resume'
         
         # 처리
-        candidate_data = process_single_resume(temp_path, file.filename)
-        
-        # 임시 파일 삭제
-        os.remove(temp_path)
+        candidate_data = process_single_resume(file, filename, session_id, file_type, position)
         
         return jsonify({
             "success": True,
@@ -151,21 +155,39 @@ def upload_single_candidate():
         return jsonify({"success": False, "error": str(e)}), 500
 
 
-def process_single_resume(file_path: str, filename: str) -> dict:
+def process_single_resume(file_obj, filename: str, session_id: str, file_type: str = 'resume', position: str = '') -> dict:
     """
     단일 이력서 파일 처리 (텍스트 추출 → 구조화 → 임베딩 → DB 저장)
+    
+    Args:
+        file_obj: Flask 파일 객체
+        filename: 파일명
+        session_id: 세션 ID
+        file_type: 파일 타입 ('resume' or 'portfolio')
+        position: 지원 포지션
     
     Returns:
         dict: 지원자 정보 (candidate_id, anonymous_id, ...)
     """
     # 1️⃣ 파일 저장
-    print(f"   1️⃣ 파일 저장 중...")
-    saved_file_path = save_uploaded_file_to_storage(file_path, filename, 'resumes')
+    print(f"   1️⃣ 파일 저장 중... (session_id: {session_id}, type: {file_type})")
+    
+    # uploads 폴더 생성
+    save_dir = 'uploads'
+    os.makedirs(save_dir, exist_ok=True)
+    
+    # 파일명을 세션ID_타입.확장자 형식으로 변경
+    file_ext = os.path.splitext(filename)[1]  # 확장자 추출 (.pdf, .docx 등)
+    new_filename = f"{session_id}_{file_type}{file_ext}"
+    
+    # 파일 저장
+    saved_file_path = os.path.join(save_dir, new_filename)
+    file_obj.save(saved_file_path)
     print(f"      ✅ 파일 저장: {saved_file_path}")
     
     # 2️⃣ 텍스트 추출
     print(f"   2️⃣ 텍스트 추출 중...")
-    resume_text = extract_text_from_file(file_path)
+    resume_text = extract_text_from_file(saved_file_path)
     print(f"      ✅ {len(resume_text)}자 추출")
     
     # 3️⃣ 구조화
@@ -175,32 +197,30 @@ def process_single_resume(file_path: str, filename: str) -> dict:
     structured_resume = structured_resume_obj.model_dump() if hasattr(structured_resume_obj, 'model_dump') else structured_resume_obj.dict()
     print(f"      ✅ 구조화 완료")
     
-    # 익명 ID 추출 (구조화 결과에서)
-    anonymous_id = structured_resume.get('basic_info', {}).get('name', 'Unknown')
-    if not anonymous_id or not anonymous_id.startswith('지원자_'):
-        # 구조화 실패 시 임의 생성
-        import hashlib
-        anonymous_id = f"지원자_{hashlib.md5(filename.encode()).hexdigest()[:4].upper()}"
+    # 실명 추출 (구조화 결과에서)
+    candidate_name = structured_resume.get('basic_info', {}).get('name', 'Unknown')
+    # 만약 이름이 '지원자_' 형식이면 파일명에서 추출 시도
+    if candidate_name.startswith('지원자_') or candidate_name == 'Unknown':
+        # 파일명에서 이름 추출 (예: '김철수_이력서.pdf' -> '김철수')
+        name_from_file = filename.split('_')[0] if '_' in filename else os.path.splitext(filename)[0]
+        candidate_name = name_from_file if name_from_file else 'Unknown'
     
-    # 4️⃣ DB 저장 (candidates 테이블 - file_path 포함)
+    # 4️⃣ DB 저장 (candidates 테이블)
     print(f"   4️⃣ DB 저장 중...")
     conn = get_connection()
     cur = conn.cursor()
     
-    candidate_id = str(uuid.uuid4())
-    
+    # candidates 테이블에 실명 저장
     cur.execute("""
         INSERT INTO interview.candidates 
-        (candidate_id, anonymous_id, original_filename, file_path, structured_data, status)
-        VALUES (%s, %s, %s, %s, %s, %s)
-        RETURNING candidate_id, uploaded_at
+        (session_id, name, status, position)
+        VALUES (%s, %s, %s, %s)
+        RETURNING session_id, uploaded_at
     """, (
-        candidate_id,
-        anonymous_id,
-        filename,
-        saved_file_path,  # 파일 경로 저장
-        json.dumps(structured_resume),  # dict → JSON 문자열 변환
-        'pending'
+        session_id,
+        candidate_name,  # 실명 저장
+        'pending',
+        position
     ))
     
     result = cur.fetchone()
@@ -212,14 +232,30 @@ def process_single_resume(file_path: str, filename: str) -> dict:
     else:
         uploaded_at = result[1]
     
+    print(f"      ✅ candidates 테이블 저장 완료: {session_id} ({candidate_name})")
+    
+    # files 테이블에 파일 정보 저장
+    cur.execute("""
+        INSERT INTO interview.files 
+        (session_id, type, original_filename, file_path)
+        VALUES (%s, %s, %s, %s)
+        RETURNING id
+    """, (
+        session_id,
+        file_type,  # 'resume' or 'portfolio'
+        filename,  # 원본 파일명
+        new_filename  # 파일명만 저장 (uploads/ 제외)
+    ))
+    
+    file_id = cur.fetchone()[0]
+    print(f"      ✅ files 테이블 저장 완료: file_id={file_id}")
+    
     conn.commit()
     cur.close()
     conn.close()
     
-    print(f"      ✅ candidates 테이블 저장 완료: {candidate_id}")
-    
-    # 4️⃣ 시맨틱 청킹
-    print(f"   4️⃣ 시맨틱 청킹 중...")
+    # 5️⃣ 시맨틱 청킹
+    print(f"   5️⃣ 시맨틱 청킹 중...")
     from app.utils.schemas import StructuredResume
     from pydantic import parse_obj_as
     
@@ -230,40 +266,25 @@ def process_single_resume(file_path: str, filename: str) -> dict:
     
     print(f"      ✅ {len(chunks_with_metadata)}개 청크 생성")
     
-    # 5️⃣ 임베딩 및 RAG 저장
-    print(f"   5️⃣ 임베딩 생성 및 RAG 저장 중...")
+    # 6️⃣ 임베딩 및 RAG 저장
+    print(f"   6️⃣ 임베딩 생성 및 RAG 저장 중...")
     
-    # session_id는 임시로 candidate_id 사용
     doc_id = insert_resume_jd_embeddings(
-        session_id=candidate_id,  # 임시
-        file_name=filename,
+        session_id=session_id,
+        file_name=new_filename,
         doc_type='resume',
         chunks_with_metadata=chunks_with_metadata
     )
     
     print(f"      ✅ RAG 임베딩 완료: doc_id={doc_id}")
     
-    # 6️⃣ candidate_id 연결 (RAG documents 업데이트)
-    conn = get_connection()
-    cur = conn.cursor()
-    
-    cur.execute("""
-        UPDATE rag.documents
-        SET candidate_id = %s
-        WHERE session_id = %s AND doc_type = 'resume'
-    """, (candidate_id, candidate_id))
-    
-    conn.commit()
-    cur.close()
-    conn.close()
-    
-    print(f"      ✅ candidate_id 연결 완료")
-    
     return {
-        'candidate_id': candidate_id,
-        'anonymous_id': anonymous_id,
+        'session_id': session_id,
+        'name': candidate_name,
         'original_filename': filename,
-        'uploaded_at': uploaded_at.isoformat(),
+        'saved_filename': new_filename,
+        'file_type': file_type,
+        'uploaded_at': uploaded_at.isoformat() if uploaded_at else None,
         'chunks_count': len(chunks_with_metadata)
     }
 
@@ -314,6 +335,7 @@ def get_all_candidates():
                 c.session_id, 
                 c.name, 
                 c.status, 
+                c.position,
                 c.uploaded_at, 
                 c.created_at, 
                 c.report_path,
@@ -337,10 +359,11 @@ def get_all_candidates():
                 'session_id': str(row[0]),
                 'name': row[1],
                 'status': row[2],
-                'uploaded_at': row[3].isoformat() if row[3] else None,
-                'created_at': row[4].isoformat() if row[4] else None,
-                'report_path': row[5],
-                'has_portfolio': row[6]
+                'position': row[3],
+                'uploaded_at': row[4].isoformat() if row[4] else None,
+                'created_at': row[5].isoformat() if row[5] else None,
+                'report_path': row[6],
+                'has_portfolio': row[7]
             })
         
         cur.close()
