@@ -16,6 +16,12 @@ const state = {
   partialText: "", // STT 임시 인식 텍스트
   currentSTTDiv: null, // 현재 STT 메시지를 표시하는 DOM 요소
 
+  // 브라우저 오디오 캡처
+  mediaStream: null, // 마이크 스트림
+  audioContext: null, // Web Audio API 컨텍스트
+  mediaRecorder: null, // 오디오 녹음기
+  audioProcessor: null, // 오디오 프로세서 노드
+
   // UI 상태
   currentTab: "", // 현재 활성화된 질문 탭 ID (q1, q2, ...)
   aiAutoGenerate: true, // AI 자동 질문 생성 ON/OFF
@@ -402,12 +408,20 @@ function toggleSTT() {
 
     console.log("⚡ [STT 최적화] 웹소켓 즉시 전송 (연결 완료 상태)");
     state.socket.emit("stt_start");
+    
+    // 브라우저 마이크 캡처 시작
+    startAudioCapture();
+    
     indicator.classList.add("active");
     btn.textContent = "STT 중지";
     state.finalText = "";
     state.partialText = "";
   } else {
     if (state.socket) state.socket.emit("stt_stop");
+    
+    // 브라우저 마이크 캡처 중지
+    stopAudioCapture();
+    
     indicator.classList.remove("active");
     btn.textContent = "STT 시작";
 
@@ -417,6 +431,94 @@ function toggleSTT() {
     } else {
       console.log("🤖 AI 자동 질문 생성 비활성화 상태입니다.");
     }
+  }
+}
+
+// ========================================
+// 브라우저 오디오 캡처 (마이크 → 서버)
+// ========================================
+async function startAudioCapture() {
+  try {
+    console.log("🎤 마이크 접근 요청...");
+    
+    // 마이크 권한 요청
+    state.mediaStream = await navigator.mediaDevices.getUserMedia({
+      audio: {
+        channelCount: 1,
+        sampleRate: 16000,
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true,
+      }
+    });
+
+    console.log("✅ 마이크 접근 허용됨");
+
+    // Web Audio API로 오디오 처리
+    state.audioContext = new (window.AudioContext || window.webkitAudioContext)({
+      sampleRate: 16000
+    });
+    
+    const source = state.audioContext.createMediaStreamSource(state.mediaStream);
+    
+    // ScriptProcessorNode로 실시간 오디오 데이터 추출
+    const bufferSize = 4096;
+    state.audioProcessor = state.audioContext.createScriptProcessor(bufferSize, 1, 1);
+    
+    state.audioProcessor.onaudioprocess = (e) => {
+      if (!state.sttActive || !state.socket) return;
+      
+      const inputData = e.inputBuffer.getChannelData(0);
+      
+      // Float32Array를 Int16Array로 변환 (VITO API 요구사항)
+      const int16Data = new Int16Array(inputData.length);
+      for (let i = 0; i < inputData.length; i++) {
+        const s = Math.max(-1, Math.min(1, inputData[i]));
+        int16Data[i] = s < 0 ? s * 0x8000 : s * 0x7FFF;
+      }
+      
+      // 바이너리 데이터를 서버로 전송
+      const audioBytes = int16Data.buffer;
+      state.socket.emit("audio_chunk", { audio: audioBytes });
+    };
+    
+    source.connect(state.audioProcessor);
+    state.audioProcessor.connect(state.audioContext.destination);
+    
+    console.log("🎙️ 오디오 캡처 시작");
+    
+  } catch (err) {
+    console.error("❌ 마이크 접근 실패:", err);
+    alert("마이크 접근 권한이 필요합니다.\n브라우저 설정에서 마이크 권한을 허용해주세요.");
+    
+    // STT 상태 초기화
+    state.sttActive = false;
+    const btn = document.getElementById("stt-btn");
+    const indicator = document.getElementById("stt-indicator");
+    if (btn) btn.textContent = "STT 시작";
+    if (indicator) indicator.classList.remove("active");
+  }
+}
+
+function stopAudioCapture() {
+  console.log("🛑 오디오 캡처 중지");
+  
+  // 오디오 프로세서 종료
+  if (state.audioProcessor) {
+    state.audioProcessor.disconnect();
+    state.audioProcessor = null;
+  }
+  
+  // 오디오 컨텍스트 종료
+  if (state.audioContext) {
+    state.audioContext.close();
+    state.audioContext = null;
+  }
+  
+  // 마이크 스트림 종료
+  if (state.mediaStream) {
+    state.mediaStream.getTracks().forEach(track => track.stop());
+    state.mediaStream = null;
   }
 }
 

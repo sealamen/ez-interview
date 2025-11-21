@@ -1,5 +1,5 @@
-import threading, time
-import grpc, pyaudio, requests
+import threading, time, queue
+import grpc, requests
 from app.stt import vito_stt_client_pb2 as pb
 from app.stt import vito_stt_client_pb2_grpc as pb_grpc
 
@@ -12,6 +12,7 @@ class STTWorker:
         self.running = False
         self.thread = None
         self.buffer = []
+        self.audio_queue = queue.Queue()  # 브라우저로부터 받은 오디오 청크 저장
 
     # -------- Access Token --------
     def _get_token(self):
@@ -42,20 +43,16 @@ class STTWorker:
             domain="MEETING",       # ✅ GENERAL: 일반 대화 / CALL: 전화 통화
         )
 
-        p = pyaudio.PyAudio()
-        stream = p.open(
-            format=pyaudio.paInt16,
-            channels=1,
-            rate=16000,
-            input=True,
-            frames_per_buffer=1600,
-        )
-
         def req_iter():
             yield pb.DecoderRequest(streaming_config=config)
             while self.running:
-                data = stream.read(1600, exception_on_overflow=False)
-                yield pb.DecoderRequest(audio_content=data)
+                try:
+                    # 브라우저로부터 받은 오디오 청크 가져오기 (타임아웃 0.1초)
+                    data = self.audio_queue.get(timeout=0.1)
+                    if data:
+                        yield pb.DecoderRequest(audio_content=data)
+                except queue.Empty:
+                    continue
 
         try:
             for resp in stub.Decode(req_iter()):
@@ -72,10 +69,13 @@ class STTWorker:
         except Exception as e:
             print(f"❌ STT 오류: {e}")
         finally:
-            stream.stop_stream()
-            stream.close()
-            p.terminate()
             self.running = False
+            # 큐 비우기
+            while not self.audio_queue.empty():
+                try:
+                    self.audio_queue.get_nowait()
+                except queue.Empty:
+                    break
             # ⚠️ stt_final_stop은 stt_socket.py의 stop_stt()에서만 emit
             # 여기서는 emit하지 않음 (중복 방지)
 
@@ -95,3 +95,8 @@ class STTWorker:
         if self.thread and self.thread.is_alive():
             self.thread.join(timeout=2)
         return " ".join(self.buffer)
+
+    def add_audio_chunk(self, audio_data):
+        """브라우저로부터 받은 오디오 청크를 큐에 추가"""
+        if self.running:
+            self.audio_queue.put(audio_data)
