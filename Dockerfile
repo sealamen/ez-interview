@@ -51,5 +51,5 @@ ENV FLASK_APP=app.main
 # 포트 노출
 EXPOSE 5000
 
-# 애플리케이션 실행 (gunicorn + eventlet for SocketIO)
-CMD ["gunicorn", "--worker-class", "eventlet", "-w", "1", "--bind", "0.0.0.0:5000", "app.main:app"]
+# 애플리케이션 실행 (gunicorn + gevent for SocketIO)
+CMD ["gunicorn", "--worker-class", "gevent", "-w", "1", "--bind", "0.0.0.0:5000", "--timeout", "300", "--graceful-timeout", "300", "app.main:app"]

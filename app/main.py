@@ -45,7 +45,7 @@ app.register_blueprint(dashboard_bp)
 app.register_blueprint(position_bp)
 app.register_blueprint(prompt_bp)
 
-socketio = SocketIO(app, cors_allowed_origins="*")
+socketio = SocketIO(app, cors_allowed_origins="*", async_mode='gevent')
 
 register_stt_events(socketio)
 """
