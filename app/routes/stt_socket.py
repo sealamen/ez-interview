@@ -51,7 +51,7 @@ def register_stt_events(socketio):
     def handle_audio_chunk(data):
         """브라우저로부터 오디오 청크 수신"""
         if manager.worker and manager.worker.running:
-            # base64 디코딩된 바이너리 데이터를 워커에 전달
+            # 바이너리 데이터를 워커에 전달
             audio_bytes = data.get('audio')
             if audio_bytes:
                 manager.worker.add_audio_chunk(audio_bytes)

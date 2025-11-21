@@ -61,7 +61,13 @@ function ensureSocketConnected(callback) {
 
   if (!state.socket) {
     console.log("🔌 [STT 최적화] 웹소켓 연결 시작...");
-    state.socket = io();
+    state.socket = io({
+      transports: ['websocket', 'polling'],  // WebSocket 우선, 폴백으로 polling
+      reconnection: true,
+      reconnectionAttempts: 5,
+      reconnectionDelay: 1000,
+      timeout: 20000,
+    });
     
     // 🔒 연결 완료 전까지 STT 버튼 비활성화
     const sttBtn = document.getElementById("stt-btn");
@@ -82,10 +88,31 @@ function ensureSocketConnected(callback) {
       }
     });
     
-    // 연결 끊김 시 플래그 해제
-    state.socket.on("disconnect", () => {
+    // 연결 끊김 시 플래그 해제 및 STT 중지
+    state.socket.on("disconnect", (reason) => {
       state.socketReady = false;
-      console.warn("⚠️ [STT 최적화] 웹소켓 연결 끊김");
+      console.warn("⚠️ [STT 최적화] 웹소켓 연결 끊김:", reason);
+      
+      // STT가 실행 중이었다면 중지
+      if (state.sttActive) {
+        console.log("🛑 STT 자동 중지 (연결 끊김)");
+        stopAudioCapture();
+        state.sttActive = false;
+        const indicator = document.getElementById("stt-indicator");
+        if (sttBtn) sttBtn.textContent = "STT 시작";
+        if (indicator) indicator.classList.remove("active");
+      }
+    });
+    
+    // 재연결 시도 중
+    state.socket.on("reconnecting", (attemptNumber) => {
+      console.log(`🔄 웹소켓 재연결 시도 중... (${attemptNumber}회)`);
+    });
+    
+    // 재연결 성공
+    state.socket.on("reconnect", (attemptNumber) => {
+      console.log(`✅ 웹소켓 재연결 성공 (${attemptNumber}회 시도)`);
+      state.socketReady = true;
     });
   }
 
@@ -461,31 +488,66 @@ async function startAudioCapture() {
     
     const source = state.audioContext.createMediaStreamSource(state.mediaStream);
     
-    // ScriptProcessorNode로 실시간 오디오 데이터 추출
-    const bufferSize = 4096;
-    state.audioProcessor = state.audioContext.createScriptProcessor(bufferSize, 1, 1);
-    
-    state.audioProcessor.onaudioprocess = (e) => {
-      if (!state.sttActive || !state.socket) return;
-      
-      const inputData = e.inputBuffer.getChannelData(0);
-      
-      // Float32Array를 Int16Array로 변환 (VITO API 요구사항)
-      const int16Data = new Int16Array(inputData.length);
-      for (let i = 0; i < inputData.length; i++) {
-        const s = Math.max(-1, Math.min(1, inputData[i]));
-        int16Data[i] = s < 0 ? s * 0x8000 : s * 0x7FFF;
+    // AudioWorklet 지원 여부 확인 후 선택적으로 사용
+    if (state.audioContext.audioWorklet) {
+      try {
+        console.log("🎵 AudioWorklet 사용 (최신 API)");
+        
+        // AudioWorklet 모듈 로드
+        await state.audioContext.audioWorklet.addModule('/static/js/audio-processor.js');
+        
+        // AudioWorkletNode 생성
+        state.audioProcessor = new AudioWorkletNode(state.audioContext, 'audio-processor');
+        
+        // 워커로부터 오디오 데이터 수신
+        state.audioProcessor.port.onmessage = (event) => {
+          if (!state.sttActive || !state.socket || !state.socketReady) return;
+          
+          // 워커에서 이미 Int16Array로 변환된 데이터
+          const audioBytes = event.data;
+          state.socket.emit("audio_chunk", { audio: audioBytes });
+        };
+        
+        source.connect(state.audioProcessor);
+        state.audioProcessor.connect(state.audioContext.destination);
+        
+        console.log("🎙️ 오디오 캡처 시작 (AudioWorklet)");
+      } catch (workletError) {
+        console.warn("⚠️ AudioWorklet 로드 실패, ScriptProcessor로 폴백:", workletError);
+        useScriptProcessor(source);
       }
+    } else {
+      console.log("🎵 ScriptProcessor 사용 (레거시 API)");
+      useScriptProcessor(source);
+    }
+    
+    // ScriptProcessor 폴백 함수
+    function useScriptProcessor(source) {
+      const bufferSize = 4096;
+      state.audioProcessor = state.audioContext.createScriptProcessor(bufferSize, 1, 1);
       
-      // 바이너리 데이터를 서버로 전송
-      const audioBytes = int16Data.buffer;
-      state.socket.emit("audio_chunk", { audio: audioBytes });
-    };
-    
-    source.connect(state.audioProcessor);
-    state.audioProcessor.connect(state.audioContext.destination);
-    
-    console.log("🎙️ 오디오 캡처 시작");
+      state.audioProcessor.onaudioprocess = (e) => {
+        if (!state.sttActive || !state.socket || !state.socketReady) return;
+        
+        const inputData = e.inputBuffer.getChannelData(0);
+        
+        // Float32Array를 Int16Array로 변환 (VITO API 요구사항)
+        const int16Data = new Int16Array(inputData.length);
+        for (let i = 0; i < inputData.length; i++) {
+          const s = Math.max(-1, Math.min(1, inputData[i]));
+          int16Data[i] = s < 0 ? s * 0x8000 : s * 0x7FFF;
+        }
+        
+        // 바이너리 데이터를 서버로 전송
+        const audioBytes = int16Data.buffer;
+        state.socket.emit("audio_chunk", { audio: audioBytes });
+      };
+      
+      source.connect(state.audioProcessor);
+      state.audioProcessor.connect(state.audioContext.destination);
+      
+      console.log("🎙️ 오디오 캡처 시작 (ScriptProcessor)");
+    }
     
   } catch (err) {
     console.error("❌ 마이크 접근 실패:", err);
@@ -505,6 +567,10 @@ function stopAudioCapture() {
   
   // 오디오 프로세서 종료
   if (state.audioProcessor) {
+    // AudioWorkletNode의 경우 port도 닫아줌
+    if (state.audioProcessor.port) {
+      state.audioProcessor.port.close();
+    }
     state.audioProcessor.disconnect();
     state.audioProcessor = null;
   }
